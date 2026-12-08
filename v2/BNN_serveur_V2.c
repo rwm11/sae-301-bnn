@@ -16,8 +16,8 @@ int main(void) {
     struct sockaddr_in pointDeRencontreLocal;
     socklen_t longueurAdresse;
 
-    int socketClient1, socketClient2;
-    struct sockaddr_in addrClient1, addrClient2;
+    int socketJoueur1, socketJoueur2;
+    struct sockaddr_in addrJoueur1, addrJoueur2;
 
     char messageRecu[LG_MESSAGE];
     char messageAEnvoyer[LG_MESSAGE];
@@ -51,78 +51,80 @@ int main(void) {
     printf("Serveur arbitre V2 en attente sur le port %d...\n", PORT);
 
     while (1) {
-        printf("En attente du Joueur 1...\n");
-        longueurAdresse = sizeof(addrClient1);
-        socketClient1 = accept(socketEcoute, (struct sockaddr *)&addrClient1, &longueurAdresse);
-        if (socketClient1 < 0) {
+        printf("Attente du Joueur 1...\n");
+        longueurAdresse = sizeof(addrJoueur1);
+        socketJoueur1 = accept(socketEcoute, (struct sockaddr *)&addrJoueur1, &longueurAdresse);
+        if (socketJoueur1 < 0) {
             perror("erreur accept joueur 1");
             continue;
         }
-        printf("Joueur 1 connecte !\n");
+        printf("Joueur 1 connecte.\n");
 
-        printf("En attente du Joueur 2...\n");
-        longueurAdresse = sizeof(addrClient2);
-        socketClient2 = accept(socketEcoute, (struct sockaddr *)&addrClient2, &longueurAdresse);
-        if (socketClient2 < 0) {
+        printf("Attente du Joueur 2...\n");
+        longueurAdresse = sizeof(addrJoueur2);
+        socketJoueur2 = accept(socketEcoute, (struct sockaddr *)&addrJoueur2, &longueurAdresse);
+        if (socketJoueur2 < 0) {
             perror("erreur accept joueur 2");
-            close(socketClient1);
+            close(socketJoueur1);
             continue;
         }
-        printf("Joueur 2 connecte !\n");
+        printf("Joueur 2 connecte.\n");
 
-        if (send(socketClient1, "start", strlen("start") + 1, 0) < 0 ||
-            send(socketClient2, "start", strlen("start") + 1, 0) < 0) {
+        if (send(socketJoueur1, "start 1", strlen("start 1") + 1, 0) < 0 ||
+            send(socketJoueur2, "start 2", strlen("start 2") + 1, 0) < 0) {
             perror("erreur send start");
-            close(socketClient1);
-            close(socketClient2);
+            close(socketJoueur1);
+            close(socketJoueur2);
             continue;
         }
-        printf("Message 'start' envoye aux deux joueurs.\n");
+        printf("Messages 'start 1' et 'start 2' envoyes.\n");
 
         while (1) {
             memset(messageRecu, 0x00, LG_MESSAGE);
-            lus = recv(socketClient1, messageRecu, LG_MESSAGE - 1, 0);
+            lus = recv(socketJoueur1, messageRecu, LG_MESSAGE - 1, 0);
             if (lus <= 0) {
                 printf("Joueur 1 deconnecte ou erreur recv.\n");
                 break;
             }
 
             if (strcmp(messageRecu, "2wins") == 0) {
-                send(socketClient2, "2wins", strlen("2wins") + 1, 0);
+                send(socketJoueur1, "2wins", strlen("2wins") + 1, 0);
+                send(socketJoueur2, "2wins", strlen("2wins") + 1, 0);
                 printf("Victoire du Joueur 2 (2wins).\n");
                 break;
             }
 
             snprintf(messageAEnvoyer, LG_MESSAGE, "continue %s", messageRecu);
-            if (send(socketClient2, messageAEnvoyer, strlen(messageAEnvoyer) + 1, 0) < 0) {
+            if (send(socketJoueur2, messageAEnvoyer, strlen(messageAEnvoyer) + 1, 0) < 0) {
                 perror("erreur send vers joueur 2");
                 break;
             }
-            printf("Arbitre -> Joueur 2 : %s\n", messageAEnvoyer);
+            printf("Serveur -> Joueur 2 : %s\n", messageAEnvoyer);
 
             memset(messageRecu, 0x00, LG_MESSAGE);
-            lus = recv(socketClient2, messageRecu, LG_MESSAGE - 1, 0);
+            lus = recv(socketJoueur2, messageRecu, LG_MESSAGE - 1, 0);
             if (lus <= 0) {
                 printf("Joueur 2 deconnecte ou erreur recv.\n");
                 break;
             }
 
             if (strcmp(messageRecu, "1wins") == 0) {
-                send(socketClient1, "1wins", strlen("1wins") + 1, 0);
+                send(socketJoueur1, "1wins", strlen("1wins") + 1, 0);
+                send(socketJoueur2, "1wins", strlen("1wins") + 1, 0);
                 printf("Victoire du Joueur 1 (1wins).\n");
                 break;
             }
 
             snprintf(messageAEnvoyer, LG_MESSAGE, "continue %s", messageRecu);
-            if (send(socketClient1, messageAEnvoyer, strlen(messageAEnvoyer) + 1, 0) < 0) {
+            if (send(socketJoueur1, messageAEnvoyer, strlen(messageAEnvoyer) + 1, 0) < 0) {
                 perror("erreur send vers joueur 1");
                 break;
             }
-            printf("Arbitre -> Joueur 1 : %s\n", messageAEnvoyer);
+            printf("Serveur -> Joueur 1 : %s\n", messageAEnvoyer);
         }
 
-        close(socketClient1);
-        close(socketClient2);
+        close(socketJoueur1);
+        close(socketJoueur2);
         printf("Fin de la partie, retour en attente de nouveaux joueurs.\n");
     }
 

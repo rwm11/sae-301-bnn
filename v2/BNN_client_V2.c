@@ -21,9 +21,11 @@ int main(int argc, char *argv[]) {
 
     char message[LG_MESSAGE];
     int nb;
+    int role = 1;
     int choix;
     int caseAdverse;
     int resultat;
+    int partieFinie = 0;
 
     if (argc < 3) {
         printf("USAGE : %s ip port\n", argv[0]);
@@ -67,14 +69,45 @@ int main(int argc, char *argv[]) {
         close(descripteurSocket);
         exit(-3);
     }
-    printf("La partie commence !\n");
 
-    while (1) {
+    sscanf(message, "start %d", &role);
+    printf("La partie commence ! Vous etes le Joueur %d.\n", role);
+
+    if (role == 2) {
+        memset(message, 0, LG_MESSAGE);
+        nb = recv(descripteurSocket, message, LG_MESSAGE - 1, 0);
+        if (nb <= 0) {
+            printf("Erreur de reception du premier coup.\n");
+            close(descripteurSocket);
+            return 0;
+        }
+        if (strcmp(message, "1wins") == 0) {
+            printf("Le Joueur 1 a gagne (1wins) !\n");
+            close(descripteurSocket);
+            return 0;
+        }
+        if (sscanf(message, "continue %d", &caseAdverse) == 1) {
+            Tir t;
+            t.ligne = (caseAdverse - 1) / TAILLE;
+            t.colonne = (caseAdverse - 1) % TAILLE;
+            resultat = tirer(&joueur.bateaux, &joueur.tirs, t.ligne, t.colonne);
+            printf("Joueur 1 a joue la case %d (resultat : %d).\n", caseAdverse, resultat);
+            if (victoire(&joueur.bateaux, &joueur.tirs)) {
+                snprintf(message, LG_MESSAGE, "2wins");
+                send(descripteurSocket, message, strlen(message) + 1, 0);
+                printf("Tous vos bateaux sont touches : envoi de 2wins.\n");
+                partieFinie = 1;
+            }
+        }
+    }
+
+    while (!partieFinie) {
         printf("\nMes bateaux :\n");
         afficherGrille(&joueur.bateaux);
         printf("Mes tirs :\n");
         afficherGrille(&joueur.tirs);
 
+        /* Choix et envoi de la case */
         printf("Entrez le numero de la case a jouer (1-%d) : ", NB_CASES);
         if (scanf("%d", &choix) != 1) {
             printf("Saisie invalide.\n");
