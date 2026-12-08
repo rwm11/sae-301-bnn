@@ -7,6 +7,7 @@
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
+#include "logique/logique.h"
 
 #define PORT 5000
 #define LG_MESSAGE 256

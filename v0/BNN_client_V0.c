@@ -6,6 +6,7 @@
 #include <string.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
+#include "logique/logique.h"
 
 #define LG_MESSAGE 256
 #define TAILLE 5
