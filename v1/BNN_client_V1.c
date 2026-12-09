@@ -222,6 +222,9 @@ int main()
     int ligne;
     int colonne;
 
+    int ligneTirJoueur;
+    int colonneTirJoueur;
+
     int resultatClient;
     int resultatServeur;
 
@@ -342,6 +345,29 @@ int main()
         return 1;
     }
 
+    memcpy(message, "FLEET ", 6);
+
+    int positionFlotte = 6;
+
+    for (int i = 0; i < TAILLE; i++)
+    {
+        for (int j = 0; j < TAILLE; j++)
+        {
+            message[positionFlotte++] =
+                joueur.bateaux.cases[i][j] == BATEAU ? '1' : '0';
+        }
+    }
+
+    message[positionFlotte] = '\0';
+
+    if (!envoyerMessage(socketClient, message))
+    {
+        printf("Impossible d'envoyer la flotte au serveur.\n");
+        closesocket(socketClient);
+        WSACleanup();
+        return 1;
+    }
+
     /*
      * Boucle principale de la partie.
      */
@@ -363,10 +389,14 @@ int main()
             &ligne,
             &colonne
         ))
+
         {
             printf("Saisie interrompue.\n");
             break;
         }
+
+        ligneTirJoueur = ligne;
+        colonneTirJoueur = colonne;
 
         /*
          * Envoi du tir au serveur.
@@ -375,8 +405,8 @@ int main()
             message,
             sizeof(message),
             "SHOT %d %d",
-            ligne,
-            colonne
+            ligneTirJoueur,
+            colonneTirJoueur
         );
 
         if (!envoyerMessage(socketClient, message))
@@ -415,7 +445,7 @@ int main()
                 break;
             }
 
-            joueur.tirs.cases[ligne][colonne] =
+            joueur.tirs.cases[ligneTirJoueur][colonneTirJoueur] =
                 resultatClient == 1 ? TOUCHE : RATE;
 
             printf("\nVous avez gagne la partie !\n");
@@ -455,7 +485,7 @@ int main()
         /*
          * Mise à jour de la grille des tirs du joueur.
          */
-        joueur.tirs.cases[ligne][colonne] =
+        joueur.tirs.cases[ligneTirJoueur][colonneTirJoueur] =
             resultatClient == 1 ? TOUCHE : RATE;
 
         printf("\nResultat de votre tir : %s\n",
