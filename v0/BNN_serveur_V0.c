@@ -1,5 +1,3 @@
-
-#include <stdio.h>
 #include <stdlib.h>
 #include <time.h>
 #include <string.h>
@@ -7,7 +5,7 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 
-#include "logique/logique.h"
+#include "../logique/logique.h"
 
 // Port utilisé par le serveur
 #define PORT 5000
