@@ -1,133 +1,528 @@
+/*
+ * BNN_serveur_V2.c
+ *
+ * Version 2 de la Bataille Navale sur le Net.
+ *
+ * Le serveur ne joue plus : il arbitre une partie entre deux clients.
+ * Le premier client connecte devient le joueur 1.
+ * Le deuxieme client connecte devient le joueur 2.
+ *
+ * Le serveur :
+ * - accepte les deux connexions ;
+ * - attribue les roles ;
+ * - recoit les deux flottes ;
+ * - fait jouer les clients a tour de role ;
+ * - verifie les tirs et detecte la victoire ;
+ * - attend ensuite deux nouveaux clients.
+ */
+
 #include <stdio.h>
 #include <stdlib.h>
-#include <unistd.h>
 #include <string.h>
-#include <sys/types.h>
-#include <sys/socket.h>
-#include <netinet/in.h>
-#include <arpa/inet.h>
-#include "logique/logique.h"
+
+#include <winsock2.h>
+#include <ws2tcpip.h>
+
+#include "../logique/logique.h"
 
 #define PORT 5000
-#define LG_MESSAGE 256
+#define TAILLE_MESSAGE 256
+#define NB_JOUEURS 2
 
-int main(void) {
-    int socketEcoute;
-    struct sockaddr_in pointDeRencontreLocal;
-    socklen_t longueurAdresse;
+/*
+ * Envoie un message complet.
+ * Le caractere '\n' indique la fin du message TCP.
+ *
+ * Retourne 1 si l'envoi reussit, 0 en cas d'erreur.
+ */
+int envoyerMessage(SOCKET socketClient, const char *message)
+{
+    char buffer[TAILLE_MESSAGE];
 
-    int socketJoueur1, socketJoueur2;
-    struct sockaddr_in addrJoueur1, addrJoueur2;
+    int longueur = snprintf(buffer, sizeof(buffer), "%s\n", message);
 
-    char messageRecu[LG_MESSAGE];
-    char messageAEnvoyer[LG_MESSAGE];
-    int lus;
+    if (longueur < 0 || longueur >= TAILLE_MESSAGE)
+    {
+        return 0;
+    }
 
+    int totalEnvoye = 0;
+
+    while (totalEnvoye < longueur)
+    {
+        int resultat = send(
+            socketClient,
+            buffer + totalEnvoye,
+            longueur - totalEnvoye,
+            0
+        );
+
+        if (resultat <= 0)
+        {
+            return 0;
+        }
+
+        totalEnvoye += resultat;
+    }
+
+    return 1;
+}
+
+/*
+ * Recoit un message jusqu'au caractere '\n'.
+ *
+ * TCP ne garantit pas qu'un appel a recv() corresponde a un message
+ * complet. On lit donc les caracteres jusqu'a la fin du message.
+ *
+ * Retourne 1 si un message complet est recu, 0 si la connexion
+ * est interrompue ou si le message est trop long.
+ */
+int recevoirMessage(SOCKET socketClient, char *message, int taille)
+{
+    int position = 0;
+    char caractere;
+
+    while (position < taille - 1)
+    {
+        int resultat = recv(socketClient, &caractere, 1, 0);
+
+        if (resultat <= 0)
+        {
+            return 0;
+        }
+
+        if (caractere == '\n')
+        {
+            message[position] = '\0';
+            return 1;
+        }
+
+        if (caractere != '\r')
+        {
+            message[position] = caractere;
+            position++;
+        }
+    }
+
+    message[position] = '\0';
+    return 0;
+}
+
+/*
+ * Recupere la flotte envoyee par un client.
+ *
+ * Format attendu :
+ * FLEET suivi de 100 caracteres :
+ * 1 = bateau
+ * 0 = eau
+ *
+ * La fonction verifie le format et le nombre total de cases bateau.
+ * La flotte du projet comporte 17 cases (5 + 4 + 3 + 3 + 2).
+ *
+ * Retourne 1 si la flotte est acceptee, 0 sinon.
+ */
+int recevoirFlotte(SOCKET socketClient, Grille *bateaux)
+{
+    char message[TAILLE_MESSAGE];
+    int nombreBateaux = 0;
+
+    if (!recevoirMessage(socketClient, message, sizeof(message)))
+    {
+        printf("Impossible de recevoir la flotte du client.\n");
+        return 0;
+    }
+
+    if (strncmp(message, "FLEET ", 6) != 0 ||
+        strlen(message) != 6 + NB_CASES)
+    {
+        printf("Format de flotte invalide.\n");
+        return 0;
+    }
+
+    for (int ligne = 0; ligne < TAILLE; ligne++)
+    {
+        for (int colonne = 0; colonne < TAILLE; colonne++)
+        {
+            char valeur = message[6 + ligne * TAILLE + colonne];
+
+            if (valeur == '1')
+            {
+                bateaux->cases[ligne][colonne] = BATEAU;
+                nombreBateaux++;
+            }
+            else if (valeur == '0')
+            {
+                bateaux->cases[ligne][colonne] = EAU;
+            }
+            else
+            {
+                printf("Caractere invalide dans la flotte.\n");
+                return 0;
+            }
+        }
+    }
+
+    if (nombreBateaux != 17)
+    {
+        printf("Flotte invalide : %d cases bateau au lieu de 17.\n",
+               nombreBateaux);
+        return 0;
+    }
+
+    return 1;
+}
+
+/*
+ * Gere une partie entre les deux clients.
+ *
+ * joueurs[0] correspond au joueur 1.
+ * joueurs[1] correspond au joueur 2.
+ *
+ * Le serveur conserve les grilles des deux joueurs et applique
+ * lui-meme tous les tirs. Les clients ne decident jamais du resultat.
+ */
+void jouerPartie(SOCKET socketsJoueurs[NB_JOUEURS])
+{
+    Joueur joueurs[NB_JOUEURS];
+    char message[TAILLE_MESSAGE];
+
+    int joueurActif = 0; /* Le joueur 1 commence. */
+
+    int ligne;
+    int colonne;
+    int resultatTir;
+    int joueurAdverse;
+
+    /* Initialise les deux joueurs et leurs grilles. */
+    for (int i = 0; i < NB_JOUEURS; i++)
+    {
+        initialiserJoueur(&joueurs[i]);
+    }
+
+    printf("\nLes deux joueurs sont connectes. Nouvelle partie.\n");
+
+    /*
+     * Chaque client recoit son role.
+     * Le premier client connecte est le joueur 1.
+     */
+    if (!envoyerMessage(socketsJoueurs[0], "start 1") ||
+        !envoyerMessage(socketsJoueurs[1], "start 2"))
+    {
+        printf("Impossible d'envoyer les roles aux joueurs.\n");
+        return;
+    }
+
+    /*
+     * Reception des flottes.
+     * Le serveur garde une copie des deux flottes pour arbitrer.
+     */
+    printf("Reception de la flotte du joueur 1...\n");
+
+    if (!recevoirFlotte(socketsJoueurs[0], &joueurs[0].bateaux))
+    {
+        return;
+    }
+
+    printf("Reception de la flotte du joueur 2...\n");
+
+    if (!recevoirFlotte(socketsJoueurs[1], &joueurs[1].bateaux))
+    {
+        return;
+    }
+
+    printf("Les deux flottes ont ete recues.\n");
+    printf("Le joueur 1 commence.\n");
+
+    /*
+     * Boucle principale : les joueurs jouent a tour de role.
+     */
+    while (1)
+    {
+        joueurAdverse = 1 - joueurActif;
+
+        printf("\nAttente du tir du joueur %d...\n", joueurActif + 1);
+
+        /*
+         * Seul le joueur dont c'est le tour peut envoyer un tir.
+         */
+        if (!recevoirMessage(
+            socketsJoueurs[joueurActif],
+            message,
+            sizeof(message)
+        ))
+        {
+            printf("Le joueur %d s'est deconnecte.\n", joueurActif + 1);
+            return;
+        }
+
+        /*
+         * Le message doit respecter le format :
+         * SHOT ligne colonne
+         *
+         * Le %c supplementaire permet de detecter du texte en trop.
+         */
+        char caractereEnTrop;
+
+        if (sscanf(
+            message,
+            "SHOT %d %d %c",
+            &ligne,
+            &colonne,
+            &caractereEnTrop
+        ) != 2)
+        {
+            printf("Message de tir invalide : %s\n", message);
+            envoyerMessage(socketsJoueurs[joueurActif], "ERROR");
+            return;
+        }
+
+        /*
+         * Verifie les coordonnees et refuse les tirs deja effectues.
+         */
+        if (!coordonneeValide(ligne, colonne) ||
+            caseDejaJouee(&joueurs[joueurActif].tirs, ligne, colonne))
+        {
+            printf("Tir invalide ou deja joue par le joueur %d.\n",
+                   joueurActif + 1);
+            envoyerMessage(socketsJoueurs[joueurActif], "ERROR");
+            return;
+        }
+
+        printf("Joueur %d tire en ligne %d, colonne %d.\n",
+               joueurActif + 1, ligne, colonne);
+
+        /*
+         * Le serveur applique le tir sur la flotte adverse.
+         *
+         * La grille de tirs du joueur actif memorise le resultat.
+         */
+        resultatTir = tirer(
+            &joueurs[joueurAdverse].bateaux,
+            &joueurs[joueurActif].tirs,
+            ligne,
+            colonne
+        );
+
+        if (resultatTir < 0)
+        {
+            printf("Impossible d'appliquer le tir.\n");
+            envoyerMessage(socketsJoueurs[joueurActif], "ERROR");
+            return;
+        }
+
+        /*
+         * Le serveur verifie lui-meme si la flotte adverse
+         * a ete entierement touchee.
+         */
+        int partieTerminee = victoire(
+            &joueurs[joueurAdverse].bateaux,
+            &joueurs[joueurActif].tirs
+        );
+
+        /*
+         * Le serveur indique aux deux clients :
+         * - quel joueur vient de tirer ;
+         * - les coordonnees du tir ;
+         * - le resultat (1 = touche, 0 = rate) ;
+         * - le numero du prochain joueur.
+         *
+         * Format :
+         * continue joueur ligne colonne resultat prochainJoueur
+         *
+         * Si la partie est terminee, prochainJoueur vaut 0.
+         * Sinon, il vaut 1 ou 2.
+         */
+        int prochainJoueur;
+
+        if (partieTerminee)
+        {
+            prochainJoueur = 0;
+        }
+        else
+        {
+            prochainJoueur = joueurAdverse + 1;
+        }
+
+        snprintf(
+            message,
+            sizeof(message),
+            "continue %d %d %d %d %d",
+            joueurActif + 1,
+            ligne,
+            colonne,
+            resultatTir,
+            prochainJoueur
+        );
+
+        if (!envoyerMessage(socketsJoueurs[0], message) ||
+            !envoyerMessage(socketsJoueurs[1], message))
+        {
+            printf("Erreur lors de l'envoi du resultat aux joueurs.\n");
+            return;
+        }
+
+        printf("Tir du joueur %d : %s.\n",
+               joueurActif + 1,
+               resultatTir == 1 ? "TOUCHE" : "RATE");
+
+        /*
+         * Si la partie est terminee, le serveur envoie ensuite
+         * le message indiquant le joueur gagnant.
+         */
+        if (partieTerminee)
+        {
+            snprintf(message, sizeof(message), "%dwins", joueurActif + 1);
+
+            envoyerMessage(socketsJoueurs[0], message);
+            envoyerMessage(socketsJoueurs[1], message);
+
+            printf("Le joueur %d a gagne la partie !\n", joueurActif + 1);
+            return;
+        }
+
+        /* Aucun gagnant : le joueur adverse jouera au prochain tour. */
+        joueurActif = joueurAdverse;
+    }
+}
+
+/*
+ * Programme principal du serveur.
+ */
+int main(void)
+{
+    WSADATA donneesWSA;
+
+    SOCKET socketEcoute;
+    SOCKET socketsJoueurs[NB_JOUEURS];
+
+    struct sockaddr_in adresseServeur;
+    struct sockaddr_in adresseClient;
+
+    int tailleAdresseClient;
+
+    /*
+     * Initialisation de Winsock.
+     */
+    if (WSAStartup(MAKEWORD(2, 2), &donneesWSA) != 0)
+    {
+        printf("Erreur lors de l'initialisation de Winsock.\n");
+        return 1;
+    }
+
+    /*
+     * Creation de la socket d'ecoute.
+     */
     socketEcoute = socket(AF_INET, SOCK_STREAM, 0);
-    if (socketEcoute < 0) {
-        perror("erreur socket");
-        exit(-1);
+
+    if (socketEcoute == INVALID_SOCKET)
+    {
+        printf("Erreur lors de la creation du socket.\n");
+        WSACleanup();
+        return 1;
     }
 
-    int oui = 1;
-    setsockopt(socketEcoute, SOL_SOCKET, SO_REUSEADDR, &oui, sizeof(oui));
+    /*
+     * Configuration de l'adresse du serveur.
+     */
+    memset(&adresseServeur, 0, sizeof(adresseServeur));
 
-    longueurAdresse = sizeof(pointDeRencontreLocal);
-    memset(&pointDeRencontreLocal, 0x00, longueurAdresse);
-    pointDeRencontreLocal.sin_family = AF_INET;
-    pointDeRencontreLocal.sin_port = htons(PORT);
-    pointDeRencontreLocal.sin_addr.s_addr = htonl(INADDR_ANY);
+    adresseServeur.sin_family = AF_INET;
+    adresseServeur.sin_port = htons(PORT);
+    adresseServeur.sin_addr.s_addr = INADDR_ANY;
 
-    if (bind(socketEcoute, (struct sockaddr *)&pointDeRencontreLocal, longueurAdresse) < 0) {
-        perror("erreur bind");
-        exit(-2);
+    /*
+     * Association de la socket au port 5000.
+     */
+    if (bind(
+        socketEcoute,
+        (struct sockaddr *)&adresseServeur,
+        sizeof(adresseServeur)
+    ) == SOCKET_ERROR)
+    {
+        printf("Erreur lors de bind.\n");
+        closesocket(socketEcoute);
+        WSACleanup();
+        return 1;
     }
 
-    if (listen(socketEcoute, 5) < 0) {
-        perror("erreur listen");
-        exit(-3);
+    /*
+     * Le serveur commence a ecouter les connexions.
+     */
+    if (listen(socketEcoute, SOMAXCONN) == SOCKET_ERROR)
+    {
+        printf("Erreur lors de listen.\n");
+        closesocket(socketEcoute);
+        WSACleanup();
+        return 1;
     }
 
-    printf("Serveur arbitre V2 en attente sur le port %d...\n", PORT);
+    printf("Serveur BNN V2 en attente sur le port %d...\n", PORT);
 
-    while (1) {
-        printf("Attente du Joueur 1...\n");
-        longueurAdresse = sizeof(addrJoueur1);
-        socketJoueur1 = accept(socketEcoute, (struct sockaddr *)&addrJoueur1, &longueurAdresse);
-        if (socketJoueur1 < 0) {
-            perror("erreur accept joueur 1");
+    /*
+     * Le serveur gere une partie a la fois.
+     * Apres une partie, il attend deux nouveaux clients.
+     */
+    while (1)
+    {
+        /*
+         * Le premier client connecte devient le joueur 1.
+         */
+        tailleAdresseClient = sizeof(adresseClient);
+
+        socketsJoueurs[0] = accept(
+            socketEcoute,
+            (struct sockaddr *)&adresseClient,
+            &tailleAdresseClient
+        );
+
+        if (socketsJoueurs[0] == INVALID_SOCKET)
+        {
+            printf("Erreur lors de accept pour le joueur 1.\n");
             continue;
         }
-        printf("Joueur 1 connecte.\n");
 
-        printf("Attente du Joueur 2...\n");
-        longueurAdresse = sizeof(addrJoueur2);
-        socketJoueur2 = accept(socketEcoute, (struct sockaddr *)&addrJoueur2, &longueurAdresse);
-        if (socketJoueur2 < 0) {
-            perror("erreur accept joueur 2");
-            close(socketJoueur1);
+        printf("\nLe joueur 1 vient de se connecter.\n");
+        printf("En attente du joueur 2...\n");
+
+        /*
+         * Le deuxieme client connecte devient le joueur 2.
+         */
+        tailleAdresseClient = sizeof(adresseClient);
+
+        socketsJoueurs[1] = accept(
+            socketEcoute,
+            (struct sockaddr *)&adresseClient,
+            &tailleAdresseClient
+        );
+
+        if (socketsJoueurs[1] == INVALID_SOCKET)
+        {
+            printf("Erreur lors de accept pour le joueur 2.\n");
+            closesocket(socketsJoueurs[0]);
             continue;
         }
-        printf("Joueur 2 connecte.\n");
 
-        if (send(socketJoueur1, "start 1", strlen("start 1") + 1, 0) < 0 ||
-            send(socketJoueur2, "start 2", strlen("start 2") + 1, 0) < 0) {
-            perror("erreur send start");
-            close(socketJoueur1);
-            close(socketJoueur2);
-            continue;
-        }
-        printf("Messages 'start 1' et 'start 2' envoyes.\n");
+        printf("Le joueur 2 vient de se connecter.\n");
 
-        while (1) {
-            memset(messageRecu, 0x00, LG_MESSAGE);
-            lus = recv(socketJoueur1, messageRecu, LG_MESSAGE - 1, 0);
-            if (lus <= 0) {
-                printf("Joueur 1 deconnecte ou erreur recv.\n");
-                break;
-            }
+        /*
+         * Lance la partie entre les deux clients.
+         */
+        jouerPartie(socketsJoueurs);
 
-            if (strcmp(messageRecu, "2wins") == 0) {
-                send(socketJoueur1, "2wins", strlen("2wins") + 1, 0);
-                send(socketJoueur2, "2wins", strlen("2wins") + 1, 0);
-                printf("Victoire du Joueur 2 (2wins).\n");
-                break;
-            }
+        /*
+         * Ferme les deux connexions a la fin de la partie.
+         * La socket d'ecoute reste ouverte.
+         */
+        closesocket(socketsJoueurs[0]);
+        closesocket(socketsJoueurs[1]);
 
-            snprintf(messageAEnvoyer, LG_MESSAGE, "continue %s", messageRecu);
-            if (send(socketJoueur2, messageAEnvoyer, strlen(messageAEnvoyer) + 1, 0) < 0) {
-                perror("erreur send vers joueur 2");
-                break;
-            }
-            printf("Serveur -> Joueur 2 : %s\n", messageAEnvoyer);
-
-            memset(messageRecu, 0x00, LG_MESSAGE);
-            lus = recv(socketJoueur2, messageRecu, LG_MESSAGE - 1, 0);
-            if (lus <= 0) {
-                printf("Joueur 2 deconnecte ou erreur recv.\n");
-                break;
-            }
-
-            if (strcmp(messageRecu, "1wins") == 0) {
-                send(socketJoueur1, "1wins", strlen("1wins") + 1, 0);
-                send(socketJoueur2, "1wins", strlen("1wins") + 1, 0);
-                printf("Victoire du Joueur 1 (1wins).\n");
-                break;
-            }
-
-            snprintf(messageAEnvoyer, LG_MESSAGE, "continue %s", messageRecu);
-            if (send(socketJoueur1, messageAEnvoyer, strlen(messageAEnvoyer) + 1, 0) < 0) {
-                perror("erreur send vers joueur 1");
-                break;
-            }
-            printf("Serveur -> Joueur 1 : %s\n", messageAEnvoyer);
-        }
-
-        close(socketJoueur1);
-        close(socketJoueur2);
-        printf("Fin de la partie, retour en attente de nouveaux joueurs.\n");
+        printf("Partie terminee. Connexions fermees.\n");
+        printf("En attente de deux nouveaux joueurs...\n");
     }
 
-    close(socketEcoute);
+    /* Fermeture propre du serveur (fin de boucle normalement infinie). */
+    closesocket(socketEcoute);
+    WSACleanup();
+
     return 0;
 }
