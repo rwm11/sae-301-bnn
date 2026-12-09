@@ -102,14 +102,14 @@ int recevoirMessage(SOCKET socketClient, char *message, int taille)
 /*
  * Choisit une case aléatoire qui n'a pas encore été jouée.
  */
-void choisirTirAleatoire(Grille *tirs, int *ligne, int *colonne)
+void choisirTirAleatoire(Grille *tirs, int *ligneServeur, int *colonneServeur)
 {
     do
     {
-        *ligne = rand() % TAILLE;
-        *colonne = rand() % TAILLE;
+        *ligneServeur = rand() % TAILLE;
+        *colonneServeur = rand() % TAILLE;
     }
-    while (caseDejaJouee(tirs, *ligne, *colonne));
+    while (caseDejaJouee(tirs, *ligneServeur, *colonneServeur));
 }
 
 /*
@@ -122,8 +122,12 @@ void jouerPartie(SOCKET socketClient)
 
     char message[TAILLE_MESSAGE];
 
-    int ligne;
-    int colonne;
+    int ligneServeur;
+    int colonneServeur;
+
+    int ligneClient;
+    int colonneClient;
+
     int resultatClient;
     int resultatServeur;
 
@@ -137,8 +141,7 @@ void jouerPartie(SOCKET socketClient)
     /*
      * Placement aléatoire des deux flottes.
      */
-    if (!placerFlotteAleatoire(&serveur.bateaux) ||
-        !placerFlotteAleatoire(&client.bateaux))
+    if (!placerFlotteAleatoire(&serveur.bateaux))
     {
         printf("Erreur lors du placement des flottes.\n");
         return;
@@ -146,14 +149,43 @@ void jouerPartie(SOCKET socketClient)
 
     printf("\nNouvelle partie commencee.\n");
 
-    /*
-     * Le serveur indique au client que la partie peut commencer.
-     */
     if (!envoyerMessage(socketClient, "start"))
     {
         printf("Impossible d'envoyer le message start.\n");
         return;
     }
+
+     if (!recevoirMessage(socketClient, message, sizeof(message)))
+    {
+        printf("Impossible de recevoir la flotte du client.\n");
+        return;
+    }
+
+    if (strncmp(message, "FLEET ", 6) != 0 ||
+        strlen(message) != 6 + TAILLE * TAILLE)
+    {
+        printf("Format de flotte invalide.\n");
+        return;
+    }
+
+    for (int i = 0; i < TAILLE; i++)
+    {
+        for (int j = 0; j < TAILLE; j++)
+        {
+            char caseFlotte = message[6 + i * TAILLE + j];
+
+            if (caseFlotte == '1')
+            {
+                client.bateaux.cases[i][j] = BATEAU;
+            }
+            else if (caseFlotte != '0')
+            {
+                printf("Caractere invalide dans la flotte.\n");
+                return;
+            }
+        }
+    }
+
 
     /*
      * Boucle principale de la partie.
@@ -176,21 +208,21 @@ void jouerPartie(SOCKET socketClient)
         char caractereEnTrop;
 
         if (sscanf(message, "SHOT %d %d %c",
-                   &ligne, &colonne, &caractereEnTrop) != 2)
+                   &ligneClient, &colonneClient, &caractereEnTrop) != 2)
         {
             printf("Message de tir invalide : %s\n", message);
             return;
         }
 
-        if (!coordonneeValide(ligne, colonne) ||
-            caseDejaJouee(&client.tirs, ligne, colonne))
+        if (!coordonneeValide(ligneClient, colonneClient) ||
+            caseDejaJouee(&client.tirs, ligneClient, colonneClient))
         {
             printf("Tir invalide ou deja joue.\n");
             return;
         }
 
         printf("Le joueur 1 tire en ligne %d, colonne %d.\n",
-               ligne, colonne);
+               ligneClient, colonneClient);
 
         /*
          * 2. Le serveur vérifie le tir du client
@@ -199,8 +231,8 @@ void jouerPartie(SOCKET socketClient)
         resultatClient = tirer(
             &serveur.bateaux,
             &client.tirs,
-            ligne,
-            colonne
+            ligneClient,
+            colonneClient
         );
 
         /*
@@ -223,12 +255,12 @@ void jouerPartie(SOCKET socketClient)
          */
         choisirTirAleatoire(
             &serveur.tirs,
-            &ligne,
-            &colonne
+            &ligneServeur,
+            &colonneServeur
         );
 
         printf("Le serveur tire en ligne %d, colonne %d.\n",
-               ligne, colonne);
+               ligneServeur, colonneServeur);
 
         /*
          * 4. Le serveur vérifie son tir
@@ -237,8 +269,8 @@ void jouerPartie(SOCKET socketClient)
         resultatServeur = tirer(
             &client.bateaux,
             &serveur.tirs,
-            ligne,
-            colonne
+            ligneServeur,
+            colonneServeur
         );
 
         /*
@@ -252,7 +284,7 @@ void jouerPartie(SOCKET socketClient)
          */
         snprintf(message, sizeof(message),
                  "continue %d %d %d %d",
-                 ligne, colonne,
+                 ligneServeur, colonneServeur,
                  resultatClient, resultatServeur);
 
         if (!envoyerMessage(socketClient, message))
