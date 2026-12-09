@@ -1,234 +1,519 @@
 
+/*
+ * BNN - Bataille Navale sur le Net
+ * Version 1 - Client
+ *
+ * Le client représente le joueur 1.
+ * Il se connecte au serveur, tire sur sa grille
+ * et reçoit les tirs de son adversaire.
+ */
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include <winsock2.h>
 #include <ws2tcpip.h>
 
-// Taille des messages échangés
-#define LG_MESSAGE 256
+#include "../logique/logique.h"
 
-// Dimensions de la grille
-#define TAILLE 5
-#define NB_CASES 25
-
-// Grille du joueur : 0 = case libre, 1 = case jouée
-int grille[NB_CASES];
+#define PORT 5000
+#define TAILLE_MESSAGE 256
+#define TAILLE_IP 16
 
 /*
- * Affiche la grille de jeu de 5 x 5.
+ * Envoie un message complet au serveur.
+ * Chaque message se termine par un retour à la ligne.
  */
-void afficherGrille() {
-    int ligne, colonne;
+int envoyerMessage(SOCKET socketClient, const char *message)
+{
+    char buffer[TAILLE_MESSAGE];
+
+    snprintf(buffer, sizeof(buffer), "%s\n", message);
+
+    int longueur = (int)strlen(buffer);
+    int totalEnvoye = 0;
+
+    while (totalEnvoye < longueur)
+    {
+        int resultat = send(
+            socketClient,
+            buffer + totalEnvoye,
+            longueur - totalEnvoye,
+            0
+        );
+
+        if (resultat <= 0)
+        {
+            return 0;
+        }
+
+        totalEnvoye += resultat;
+    }
+
+    return 1;
+}
+
+/*
+ * Reçoit un message complet du serveur.
+ * La réception s'arrête au caractère '\n'.
+ */
+int recevoirMessage(SOCKET socketClient, char *message, int taille)
+{
+    int position = 0;
+
+    while (position < taille - 1)
+    {
+        char caractere;
+
+        int resultat = recv(
+            socketClient,
+            &caractere,
+            1,
+            0
+        );
+
+        if (resultat <= 0)
+        {
+            return 0;
+        }
+
+        if (caractere == '\n')
+        {
+            message[position] = '\0';
+            return 1;
+        }
+
+        if (caractere != '\r')
+        {
+            message[position] = caractere;
+            position++;
+        }
+    }
+
+    message[position] = '\0';
+    return 0;
+}
+
+/*
+ * Affiche la grille des bateaux du joueur.
+ *
+ * B : bateau intact
+ * X : bateau touché
+ * O : tir adverse raté
+ * ~ : eau
+ */
+void afficherGrilleBateaux(Grille *bateaux, Grille *tirsRecus)
+{
+    printf("\nGrille de mes bateaux :\n");
+
+    printf("   ");
+
+    for (int colonne = 0; colonne < TAILLE; colonne++)
+    {
+        printf("%2d ", colonne);
+    }
 
     printf("\n");
 
-    for (ligne = 0; ligne < TAILLE; ligne++) {
-        for (colonne = 0; colonne < TAILLE; colonne++) {
+    for (int ligne = 0; ligne < TAILLE; ligne++)
+    {
+        printf("%2d ", ligne);
 
-            // Calcul de la position dans le tableau
-            int i = ligne * TAILLE + colonne;
+        for (int colonne = 0; colonne < TAILLE; colonne++)
+        {
+            int bateau = bateaux->cases[ligne][colonne];
+            int tir = tirsRecus->cases[ligne][colonne];
 
-            if (grille[i] == 1) {
-                printf(" X ");
-            } else {
-                printf("%3d ", i + 1);
+            char symbole;
+
+            if (tir == TOUCHE)
+            {
+                symbole = 'X';
             }
+            else if (tir == RATE)
+            {
+                symbole = 'O';
+            }
+            else if (bateau == BATEAU)
+            {
+                symbole = 'B';
+            }
+            else
+            {
+                symbole = '~';
+            }
+
+            printf(" %c ", symbole);
         }
 
         printf("\n");
     }
-
-    printf("\n");
 }
 
-int main(int argc, char *argv[]) {
+/*
+ * Demande au joueur les coordonnées de son tir.
+ * Refuse les coordonnées invalides ou déjà utilisées.
+ */
+int lireCoordonnees(Grille *tirs, int *ligne, int *colonne)
+{
+    char saisie[100];
+    char caractereSupplementaire;
 
-    // Variables pour la connexion réseau
-    WSADATA donneesWinsock;
-    SOCKET descripteurSocket;
-    struct sockaddr_in sockaddrDistant;
-    int longueurAdresse;
+    while (1)
+    {
+        printf("\nLigne et colonne du tir (0 a 9) : ");
 
-    // Adresse IP et port du serveur
-    char ip_dest[16];
-    int port_dest;
+        if (fgets(saisie, sizeof(saisie), stdin) == NULL)
+        {
+            return 0;
+        }
 
-    // Variables pour les échanges
-    char message[LG_MESSAGE];
-    int nb;
-    int choix;
-    int caseServeur;
-    int i;
+        if (sscanf(
+            saisie,
+            "%d %d %c",
+            ligne,
+            colonne,
+            &caractereSupplementaire
+        ) != 2)
+        {
+            printf("Saisie invalide. Exemple : 3 5\n");
+            continue;
+        }
 
-    // Vérifie que l'adresse IP et le port sont fournis
-    if (argc != 3) {
-        printf("Utilisation : %s adresse_ip port\n", argv[0]);
+        if (!coordonneeValide(*ligne, *colonne))
+        {
+            printf("Coordonnees hors de la grille.\n");
+            continue;
+        }
+
+        if (caseDejaJouee(tirs, *ligne, *colonne))
+        {
+            printf("Cette case a deja ete jouee.\n");
+            continue;
+        }
+
         return 1;
     }
+}
 
-    // Récupère l'adresse IP et le port
-    strncpy(ip_dest, argv[1], 15);
-    ip_dest[15] = '\0';
-    port_dest = atoi(argv[2]);
+/*
+ * Programme principal du client.
+ */
+int main()
+{
+    WSADATA donneesWinsock;
+    SOCKET socketClient;
 
-    // Initialise la grille
-    for (i = 0; i < NB_CASES; i++) {
-        grille[i] = 0;
-    }
+    struct sockaddr_in adresseServeur;
 
-    // ------------------------------------------------
-    // INITIALISATION DE WINSOCK
-    // ------------------------------------------------
+    char adresseIP[TAILLE_IP];
+    char message[TAILLE_MESSAGE];
 
-    if (WSAStartup(MAKEWORD(2, 2), &donneesWinsock) != 0) {
+    Joueur joueur;
+
+    /*
+     * Cette grille mémorise les tirs reçus
+     * sur les bateaux du joueur.
+     */
+    Grille tirsRecus;
+
+    int ligne;
+    int colonne;
+
+    int resultatClient;
+    int resultatServeur;
+
+    /*
+     * Initialisation de Winsock.
+     */
+    if (WSAStartup(MAKEWORD(2, 2), &donneesWinsock) != 0)
+    {
         printf("Erreur lors de l'initialisation de Winsock.\n");
         return 1;
     }
 
-    // ------------------------------------------------
-    // CREATION DE LA SOCKET
-    // ------------------------------------------------
+    /*
+     * Demande de l'adresse IP du serveur.
+     */
+    printf("Adresse IP du serveur : ");
 
-    descripteurSocket = socket(AF_INET, SOCK_STREAM, 0);
-
-    if (descripteurSocket == INVALID_SOCKET) {
-        printf("Erreur lors de la creation de la socket.\n");
+    if (fgets(adresseIP, sizeof(adresseIP), stdin) == NULL)
+    {
         WSACleanup();
         return 1;
     }
 
-    // Prépare l'adresse du serveur
-    longueurAdresse = sizeof(sockaddrDistant);
-    memset(&sockaddrDistant, 0, longueurAdresse);
+    adresseIP[strcspn(adresseIP, "\r\n")] = '\0';
 
-    sockaddrDistant.sin_family = AF_INET;
-    sockaddrDistant.sin_port = htons(port_dest);
+    /*
+     * Création de la socket TCP.
+     */
+    socketClient = socket(AF_INET, SOCK_STREAM, 0);
 
-    // Convertit l'adresse IP en format réseau
-    if (inet_pton(AF_INET, ip_dest, &sockaddrDistant.sin_addr) != 1) {
+    if (socketClient == INVALID_SOCKET)
+    {
+        printf("Impossible de creer la socket.\n");
+        WSACleanup();
+        return 1;
+    }
+
+    /*
+     * Préparation de l'adresse du serveur.
+     */
+    memset(&adresseServeur, 0, sizeof(adresseServeur));
+
+    adresseServeur.sin_family = AF_INET;
+    adresseServeur.sin_port = htons(PORT);
+
+    if (inet_pton(
+        AF_INET,
+        adresseIP,
+        &adresseServeur.sin_addr
+    ) != 1)
+    {
         printf("Adresse IP invalide.\n");
-        closesocket(descripteurSocket);
+        closesocket(socketClient);
         WSACleanup();
         return 1;
     }
 
-    // ------------------------------------------------
-    // CONNEXION AU SERVEUR
-    // ------------------------------------------------
+    /*
+     * Connexion au serveur.
+     */
+    printf("\nConnexion au serveur...\n");
 
-    if (connect(descripteurSocket,
-                (struct sockaddr *)&sockaddrDistant,
-                longueurAdresse) == SOCKET_ERROR) {
-
-        printf("Erreur de connexion au serveur : %d\n", WSAGetLastError());
-
-        closesocket(descripteurSocket);
+    if (connect(
+        socketClient,
+        (struct sockaddr *)&adresseServeur,
+        sizeof(adresseServeur)
+    ) == SOCKET_ERROR)
+    {
+        printf("Connexion impossible.\n");
+        closesocket(socketClient);
         WSACleanup();
         return 1;
     }
 
-    printf("Connexion etablie avec %s:%d\n", ip_dest, port_dest);
+    printf("Connexion etablie !\n");
 
-    // Attend le message de démarrage du serveur
-    nb = recv(descripteurSocket, message, LG_MESSAGE - 1, 0);
-
-    if (nb <= 0) {
-        printf("Erreur de reception du message de demarrage.\n");
-        closesocket(descripteurSocket);
+    /*
+     * Attente du message de démarrage.
+     */
+    if (!recevoirMessage(
+        socketClient,
+        message,
+        sizeof(message)
+    ))
+    {
+        printf("Le serveur a interrompu la connexion.\n");
+        closesocket(socketClient);
         WSACleanup();
         return 1;
     }
 
-    // Ajoute la fin de chaîne au message reçu
-    message[nb] = '\0';
-
-    // Vérifie que le serveur a bien envoyé "start"
-    if (strcmp(message, "start") != 0) {
-        printf("Message de demarrage invalide : %s\n", message);
-        closesocket(descripteurSocket);
+    if (strcmp(message, "start") != 0)
+    {
+        printf("Message de demarrage inattendu : %s\n", message);
+        closesocket(socketClient);
         WSACleanup();
         return 1;
     }
 
     printf("La partie commence !\n");
 
-    // Affiche la grille au début de la partie
-    afficherGrille();
+    /*
+     * Initialisation du joueur et des grilles.
+     */
+    initialiserJoueur(&joueur);
+    initialiserGrille(&tirsRecus);
 
-    // ------------------------------------------------
-    // BOUCLE PRINCIPALE DU JEU
-    // ------------------------------------------------
+    srand((unsigned int)time(NULL) + 1U);
 
-    while (1) {
-
-        printf("Entrez le numero de la case a jouer (1-%d) : ", NB_CASES);
-
-        // Vérifie que l'utilisateur saisit un nombre
-        if (scanf("%d", &choix) != 1) {
-            printf("Saisie invalide.\n");
-
-            // Vide les caractères restants dans le clavier
-            while (getchar() != '\n');
-
-            continue;
-        }
-
-        // Vérifie que le numéro est compris entre 1 et 25
-        if (choix < 1 || choix > NB_CASES) {
-            printf("Numero de case invalide.\n");
-            continue;
-        }
-
-        // Vérifie que la case n'a pas déjà été jouée
-        if (grille[choix - 1] == 1) {
-            printf("Cette case a deja ete jouee.\n");
-            continue;
-        }
-
-        // Transforme le numéro de case en texte
-        snprintf(message, LG_MESSAGE, "%d", choix);
-
-        // Envoie le choix au serveur
-        if (send(descripteurSocket, message,
-                 (int)strlen(message) + 1, 0) == SOCKET_ERROR) {
-
-            printf("Erreur lors de l'envoi du message.\n");
-            break;
-        }
-
-        // Attend la réponse du serveur
-        nb = recv(descripteurSocket, message, LG_MESSAGE - 1, 0);
-
-        if (nb <= 0) {
-            printf("Le serveur est deconnecte.\n");
-            break;
-        }
-
-        // Termine correctement le message reçu
-        message[nb] = '\0';
-
-        // Convertit la réponse du serveur en nombre
-        caseServeur = atoi(message);
-
-        printf("Le serveur a joue la case : %d\n", caseServeur);
-
-        // Marque la case choisie par le joueur
-        grille[choix - 1] = 1;
-
-        // Réaffiche la grille
-        afficherGrille();
+    /*
+     * Placement aléatoire de la flotte du joueur.
+     */
+    if (!placerFlotteAleatoire(&joueur.bateaux))
+    {
+        printf("Impossible de placer la flotte.\n");
+        closesocket(socketClient);
+        WSACleanup();
+        return 1;
     }
 
-    // ------------------------------------------------
-    // FERMETURE DE LA CONNEXION
-    // ------------------------------------------------
+    /*
+     * Boucle principale de la partie.
+     */
+    while (1)
+    {
+        /*
+         * Affichage des deux grilles du joueur.
+         */
+        afficherGrilleBateaux(&joueur.bateaux, &tirsRecus);
 
-    closesocket(descripteurSocket);
+        printf("\nGrille de mes tirs :\n");
+        afficherGrille(&joueur.tirs);
+
+        /*
+         * Choix des coordonnées du tir.
+         */
+        if (!lireCoordonnees(
+            &joueur.tirs,
+            &ligne,
+            &colonne
+        ))
+        {
+            printf("Saisie interrompue.\n");
+            break;
+        }
+
+        /*
+         * Envoi du tir au serveur.
+         */
+        snprintf(
+            message,
+            sizeof(message),
+            "SHOT %d %d",
+            ligne,
+            colonne
+        );
+
+        if (!envoyerMessage(socketClient, message))
+        {
+            printf("Erreur lors de l'envoi du tir.\n");
+            break;
+        }
+
+        /*
+         * Attente de la réponse du serveur.
+         */
+        if (!recevoirMessage(
+            socketClient,
+            message,
+            sizeof(message)
+        ))
+        {
+            printf("Le serveur a interrompu la connexion.\n");
+            break;
+        }
+
+        /*
+         * Le joueur 1 a gagné.
+         * Le serveur transmet également le résultat
+         * du dernier tir.
+         */
+        if (sscanf(
+            message,
+            "1wins %d",
+            &resultatClient
+        ) == 1)
+        {
+            if (resultatClient != 0 && resultatClient != 1)
+            {
+                printf("Resultat de tir invalide.\n");
+                break;
+            }
+
+            joueur.tirs.cases[ligne][colonne] =
+                resultatClient == 1 ? TOUCHE : RATE;
+
+            printf("\nVous avez gagne la partie !\n");
+
+            afficherGrille(&joueur.tirs);
+
+            break;
+        }
+
+        /*
+         * Le serveur transmet les résultats des deux tirs :
+         *
+         * continue ligneServeur colonneServeur
+         *          resultatClient resultatServeur
+         */
+        if (sscanf(
+            message,
+            "continue %d %d %d %d",
+            &ligne,
+            &colonne,
+            &resultatClient,
+            &resultatServeur
+        ) != 4)
+        {
+            printf("Reponse du serveur invalide : %s\n", message);
+            break;
+        }
+
+        if (!coordonneeValide(ligne, colonne) ||
+            (resultatClient != 0 && resultatClient != 1) ||
+            (resultatServeur != 0 && resultatServeur != 1))
+        {
+            printf("Donnees de tir invalides.\n");
+            break;
+        }
+
+        /*
+         * Mise à jour de la grille des tirs du joueur.
+         */
+        joueur.tirs.cases[ligne][colonne] =
+            resultatClient == 1 ? TOUCHE : RATE;
+
+        printf("\nResultat de votre tir : %s\n",
+            resultatClient == 1 ? "TOUCHE" : "RATE");
+
+        /*
+         * Attention : le serveur a envoyé les coordonnées
+         * de son propre tir sur notre flotte.
+         *
+         * On utilise donc la grille tirsRecus.
+         */
+        int resultatLocal = tirer(
+            &joueur.bateaux,
+            &tirsRecus,
+            ligne,
+            colonne
+        );
+
+        if (resultatLocal < 0 || resultatLocal != resultatServeur)
+        {
+            printf("Erreur de synchronisation des tirs.\n");
+            break;
+        }
+
+        printf("Le serveur a tire en ligne %d, colonne %d.\n",
+            ligne,
+            colonne);
+
+        printf("Resultat du tir adverse : %s\n",
+            resultatServeur == 1 ? "TOUCHE" : "RATE");
+
+        /*
+         * Vérification de la victoire du serveur.
+         */
+        if (victoire(&joueur.bateaux, &tirsRecus))
+        {
+            printf("\nLe serveur a gagne la partie.\n");
+
+            /*
+             * Confirmation de la victoire du serveur.
+             */
+            if (!envoyerMessage(socketClient, "2wins"))
+            {
+                printf("Impossible de confirmer la fin de partie.\n");
+            }
+
+            break;
+        }
+    }
+
+    /*
+     * Fermeture de la connexion.
+     */
+    closesocket(socketClient);
+
     WSACleanup();
 
-    printf("Fin de la connexion du client.\n");
+    printf("\nConnexion fermee.\n");
 
     return 0;
 }

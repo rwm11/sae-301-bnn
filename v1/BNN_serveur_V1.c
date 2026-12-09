@@ -1,209 +1,410 @@
 
+/*
+ * BNN_serveur_V1.c
+ *
+ * Version 1 de la Bataille Navale
+ * Le serveur joue le rôle du joueur 2.
+ *
+ * Il :
+ * - accepte la connexion du client ;
+ * - initialise les deux flottes ;
+ * - reçoit et vérifie les tirs du client ;
+ * - effectue ses propres tirs ;
+ * - détecte les conditions de victoire.
+ */
+
 #include <stdio.h>
 #include <stdlib.h>
-#include <time.h>
 #include <string.h>
+#include <time.h>
 
 #include <winsock2.h>
 #include <ws2tcpip.h>
 
-#include "logique/logique.h"
+#include "../logique/logique.h"
 
-// Port utilisé par le serveur
 #define PORT 5000
+#define TAILLE_MESSAGE 256
 
-// Taille des messages échangés
-#define LG_MESSAGE 256
+/*
+ * Envoie un message complet au client.
+ * Le caractère '\n' marque la fin du message.
+ */
+int envoyerMessage(SOCKET socketClient, const char *message)
+{
+    char buffer[TAILLE_MESSAGE];
 
-// Nombre de cases de la grille
-#define NB_CASES 25
+    int longueur = snprintf(buffer, sizeof(buffer), "%s\n", message);
 
-int main(void) {
+    if (longueur < 0 || longueur >= TAILLE_MESSAGE)
+    {
+        return 0;
+    }
 
-    // ------------------------------------------------
-    // INITIALISATION DE WINSOCK
-    // ------------------------------------------------
+    int totalEnvoye = 0;
 
-    WSADATA donneesWinsock;
+    while (totalEnvoye < longueur)
+    {
+        int resultat = send(
+            socketClient,
+            buffer + totalEnvoye,
+            longueur - totalEnvoye,
+            0
+        );
 
-    if (WSAStartup(MAKEWORD(2, 2), &donneesWinsock) != 0) {
+        if (resultat <= 0)
+        {
+            return 0;
+        }
+
+        totalEnvoye += resultat;
+    }
+
+    return 1;
+}
+
+/*
+ * Reçoit un message jusqu'au caractère '\n'.
+ * Cela évite de supposer qu'un appel à recv reçoit
+ * forcément un message TCP complet.
+ */
+int recevoirMessage(SOCKET socketClient, char *message, int taille)
+{
+    int position = 0;
+    char caractere;
+
+    while (position < taille - 1)
+    {
+        int resultat = recv(socketClient, &caractere, 1, 0);
+
+        if (resultat <= 0)
+        {
+            return 0;
+        }
+
+        if (caractere == '\n')
+        {
+            message[position] = '\0';
+            return 1;
+        }
+
+        if (caractere != '\r')
+        {
+            message[position] = caractere;
+            position++;
+        }
+    }
+
+    message[position] = '\0';
+    return 0;
+}
+
+/*
+ * Choisit une case aléatoire qui n'a pas encore été jouée.
+ */
+void choisirTirAleatoire(Grille *tirs, int *ligne, int *colonne)
+{
+    do
+    {
+        *ligne = rand() % TAILLE;
+        *colonne = rand() % TAILLE;
+    }
+    while (caseDejaJouee(tirs, *ligne, *colonne));
+}
+
+/*
+ * Gère une partie entre le serveur et un client.
+ */
+void jouerPartie(SOCKET socketClient)
+{
+    Joueur serveur;
+    Joueur client;
+
+    char message[TAILLE_MESSAGE];
+
+    int ligne;
+    int colonne;
+    int resultatClient;
+    int resultatServeur;
+
+    /*
+     * Chaque joueur possède sa propre flotte
+     * et sa propre grille de tirs.
+     */
+    initialiserJoueur(&serveur);
+    initialiserJoueur(&client);
+
+    /*
+     * Placement aléatoire des deux flottes.
+     */
+    if (!placerFlotteAleatoire(&serveur.bateaux) ||
+        !placerFlotteAleatoire(&client.bateaux))
+    {
+        printf("Erreur lors du placement des flottes.\n");
+        return;
+    }
+
+    printf("\nNouvelle partie commencee.\n");
+
+    /*
+     * Le serveur indique au client que la partie peut commencer.
+     */
+    if (!envoyerMessage(socketClient, "start"))
+    {
+        printf("Impossible d'envoyer le message start.\n");
+        return;
+    }
+
+    /*
+     * Boucle principale de la partie.
+     */
+    while (1)
+    {
+        /*
+         * 1. Réception du tir du joueur 1.
+         */
+        if (!recevoirMessage(socketClient, message, sizeof(message)))
+        {
+            printf("Le client s'est deconnecte.\n");
+            return;
+        }
+
+        /*
+         * Le message doit respecter le format :
+         * SHOT ligne colonne
+         */
+        char caractereEnTrop;
+
+        if (sscanf(message, "SHOT %d %d %c",
+                   &ligne, &colonne, &caractereEnTrop) != 2)
+        {
+            printf("Message de tir invalide : %s\n", message);
+            return;
+        }
+
+        if (!coordonneeValide(ligne, colonne) ||
+            caseDejaJouee(&client.tirs, ligne, colonne))
+        {
+            printf("Tir invalide ou deja joue.\n");
+            return;
+        }
+
+        printf("Le joueur 1 tire en ligne %d, colonne %d.\n",
+               ligne, colonne);
+
+        /*
+         * 2. Le serveur vérifie le tir du client
+         * sur sa propre flotte.
+         */
+        resultatClient = tirer(
+            &serveur.bateaux,
+            &client.tirs,
+            ligne,
+            colonne
+        );
+
+        /*
+         * Si tous les bateaux du serveur sont touchés,
+         * le joueur 1 gagne.
+         */
+        if (victoire(&serveur.bateaux, &client.tirs))
+        {
+            snprintf(message, sizeof(message),
+                     "1wins %d", resultatClient);
+
+            envoyerMessage(socketClient, message);
+
+            printf("Le joueur 1 a gagne !\n");
+            return;
+        }
+
+        /*
+         * 3. Le serveur choisit son propre tir.
+         */
+        choisirTirAleatoire(
+            &serveur.tirs,
+            &ligne,
+            &colonne
+        );
+
+        printf("Le serveur tire en ligne %d, colonne %d.\n",
+               ligne, colonne);
+
+        /*
+         * 4. Le serveur vérifie son tir
+         * sur la flotte du client.
+         */
+        resultatServeur = tirer(
+            &client.bateaux,
+            &serveur.tirs,
+            ligne,
+            colonne
+        );
+
+        /*
+         * 5. Transmission des résultats au client.
+         *
+         * Format :
+         * continue ligne colonne resultatClient resultatServeur
+         *
+         * 1 = touche
+         * 0 = rate
+         */
+        snprintf(message, sizeof(message),
+                 "continue %d %d %d %d",
+                 ligne, colonne,
+                 resultatClient, resultatServeur);
+
+        if (!envoyerMessage(socketClient, message))
+        {
+            printf("Erreur lors de l'envoi des resultats.\n");
+            return;
+        }
+
+        /*
+         * 6. Vérification de la victoire du serveur.
+         */
+        if (victoire(&client.bateaux, &serveur.tirs))
+        {
+            /*
+             * Le client doit confirmer la victoire du serveur
+             * en envoyant le message 2wins.
+             */
+            if (!recevoirMessage(socketClient, message, sizeof(message)))
+            {
+                printf("Le client s'est deconnecte.\n");
+                return;
+            }
+
+            if (strcmp(message, "2wins") == 0)
+            {
+                printf("Le serveur a gagne !\n");
+            }
+            else
+            {
+                printf("Confirmation de victoire invalide.\n");
+            }
+
+            return;
+        }
+
+        /*
+         * Si personne n'a gagné, la boucle recommence.
+         * Le serveur attend le prochain tir du client.
+         */
+    }
+}
+
+int main(void)
+{
+    WSADATA donneesWSA;
+
+    SOCKET socketEcoute;
+    SOCKET socketClient;
+
+    struct sockaddr_in adresseServeur;
+    struct sockaddr_in adresseClient;
+
+    int tailleAdresseClient = sizeof(adresseClient);
+
+    /*
+     * Initialisation de Winsock.
+     */
+    if (WSAStartup(MAKEWORD(2, 2), &donneesWSA) != 0)
+    {
         printf("Erreur lors de l'initialisation de Winsock.\n");
         return 1;
     }
 
-    // ------------------------------------------------
-    // VARIABLES RESEAU
-    // ------------------------------------------------
+    /*
+     * Initialisation du générateur aléatoire.
+     */
+    srand((unsigned int)time(NULL) + 2);
 
-    SOCKET socketEcoute;
-    SOCKET socketDialogue;
-
-    struct sockaddr_in pointDeRencontreLocal;
-    struct sockaddr_in pointDeRencontreDistant;
-
-    int longueurAdresse;
-
-    // Variables pour les messages
-    char messageRecu[LG_MESSAGE];
-    char messageAEnvoyer[LG_MESSAGE];
-
-    int lus;
-    int caseClient;
-    int caseServeur;
-
-    // Initialise le générateur de nombres aléatoires
-    srand((unsigned int)time(NULL));
-
-    // ------------------------------------------------
-    // CREATION DE LA SOCKET D'ECOUTE
-    // ------------------------------------------------
-
+    /*
+     * Création du socket serveur.
+     */
     socketEcoute = socket(AF_INET, SOCK_STREAM, 0);
 
-    if (socketEcoute == INVALID_SOCKET) {
-        printf("Erreur lors de la creation de la socket d'ecoute.\n");
+    if (socketEcoute == INVALID_SOCKET)
+    {
+        printf("Erreur lors de la creation du socket.\n");
         WSACleanup();
         return 1;
     }
 
-    // Prépare l'adresse locale du serveur
-    longueurAdresse = sizeof(pointDeRencontreLocal);
+    /*
+     * Configuration de l'adresse du serveur.
+     */
+    memset(&adresseServeur, 0, sizeof(adresseServeur));
 
-    memset(&pointDeRencontreLocal, 0, longueurAdresse);
+    adresseServeur.sin_family = AF_INET;
+    adresseServeur.sin_port = htons(PORT);
+    adresseServeur.sin_addr.s_addr = INADDR_ANY;
 
-    pointDeRencontreLocal.sin_family = AF_INET;
-    pointDeRencontreLocal.sin_port = htons(PORT);
-    pointDeRencontreLocal.sin_addr.s_addr = INADDR_ANY;
-
-    // ------------------------------------------------
-    // ASSOCIATION DE LA SOCKET AU PORT
-    // ------------------------------------------------
-
+    /*
+     * Association du socket au port 5000.
+     */
     if (bind(socketEcoute,
-             (struct sockaddr *)&pointDeRencontreLocal,
-             longueurAdresse) == SOCKET_ERROR) {
-
-        printf("Erreur lors de l'association de la socket au port.\n");
-
+             (struct sockaddr *)&adresseServeur,
+             sizeof(adresseServeur)) == SOCKET_ERROR)
+    {
+        printf("Erreur lors de bind.\n");
         closesocket(socketEcoute);
         WSACleanup();
         return 1;
     }
 
-    // ------------------------------------------------
-    // MISE EN ECOUTE DU SERVEUR
-    // ------------------------------------------------
-
-    if (listen(socketEcoute, 5) == SOCKET_ERROR) {
-        printf("Erreur lors de la mise en ecoute.\n");
-
+    /*
+     * Le serveur commence à écouter les connexions.
+     */
+    if (listen(socketEcoute, SOMAXCONN) == SOCKET_ERROR)
+    {
+        printf("Erreur lors de listen.\n");
         closesocket(socketEcoute);
         WSACleanup();
         return 1;
     }
 
-    printf("Serveur en attente de connexions sur le port %d...\n", PORT);
+    printf("Serveur BNN V1 en attente sur le port %d...\n", PORT);
 
-    // ------------------------------------------------
-    // BOUCLE D'ATTENTE DES CLIENTS
-    // ------------------------------------------------
-
-    while (1) {
-
-        // Attend la connexion d'un client
-        longueurAdresse = sizeof(pointDeRencontreDistant);
-
-        socketDialogue = accept(
+    /*
+     * Le serveur peut accepter un nouveau client
+     * après la fin ou la déconnexion d'une partie.
+     */
+    while (1)
+    {
+        socketClient = accept(
             socketEcoute,
-            (struct sockaddr *)&pointDeRencontreDistant,
-            &longueurAdresse
+            (struct sockaddr *)&adresseClient,
+            &tailleAdresseClient
         );
 
-        if (socketDialogue == INVALID_SOCKET) {
-            printf("Erreur lors de l'acceptation du client.\n");
+        if (socketClient == INVALID_SOCKET)
+        {
+            printf("Erreur lors de accept.\n");
             continue;
         }
 
-        printf("Un client est connecte !\n");
+        printf("\nUn client vient de se connecter.\n");
 
-        // ------------------------------------------------
-        // ENVOI DU MESSAGE DE DEMARRAGE
-        // ------------------------------------------------
+        jouerPartie(socketClient);
 
-        if (send(socketDialogue, "start", sizeof("start"), 0) == SOCKET_ERROR) {
-            printf("Erreur lors de l'envoi du message de demarrage.\n");
-
-            closesocket(socketDialogue);
-            continue;
-        }
-
-        // ------------------------------------------------
-        // BOUCLE PRINCIPALE DU JEU
-        // ------------------------------------------------
-
-        while (1) {
-
-            // Attend le choix du client
-            lus = recv(
-                socketDialogue,
-                messageRecu,
-                LG_MESSAGE - 1,
-                0
-            );
-
-            if (lus <= 0) {
-                printf("Le client est deconnecte.\n");
-                break;
-            }
-
-            // Termine correctement le message reçu
-            messageRecu[lus] = '\0';
-
-            // Convertit le message en nombre
-            caseClient = atoi(messageRecu);
-
-            printf("Case recue du client : %d\n", caseClient);
-
-            // Choisit une case aléatoire entre 1 et 25
-            caseServeur = rand() % NB_CASES + 1;
-
-            printf("Case choisie par le serveur : %d\n", caseServeur);
-
-            // Transforme le numéro en texte
-            snprintf(
-                messageAEnvoyer,
-                LG_MESSAGE,
-                "%d",
-                caseServeur
-            );
-
-            // Envoie le choix du serveur au client
-            if (send(
-                    socketDialogue,
-                    messageAEnvoyer,
-                    (int)strlen(messageAEnvoyer) + 1,
-                    0
-                ) == SOCKET_ERROR) {
-
-                printf("Erreur lors de l'envoi de la reponse.\n");
-                break;
-            }
-        }
-
-        // Ferme la connexion avec le client
-        closesocket(socketDialogue);
+        /*
+         * Fermeture de la connexion avec ce client.
+         */
+        closesocket(socketClient);
 
         printf("Connexion client fermee.\n");
         printf("En attente d'un nouveau client...\n");
     }
 
-    // ------------------------------------------------
-    // FERMETURE DU SERVEUR
-    // ------------------------------------------------
-
+    /*
+     * Ces instructions sont conservées pour une fermeture
+     * propre si la boucle principale est interrompue.
+     */
     closesocket(socketEcoute);
     WSACleanup();
 
     return 0;
 }
-
