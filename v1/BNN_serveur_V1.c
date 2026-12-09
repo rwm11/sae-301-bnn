@@ -1,10 +1,16 @@
 
 /*
- * BNN - Bataille Navale sur le Net
- * Version 1 - Serveur
+ * BNN_serveur_V1.c
  *
+ * Version 1 de la Bataille Navale
  * Le serveur joue le rôle du joueur 2.
- * Il gère la partie contre un client.
+ *
+ * Il :
+ * - accepte la connexion du client ;
+ * - initialise les deux flottes ;
+ * - reçoit et vérifie les tirs du client ;
+ * - effectue ses propres tirs ;
+ * - détecte les conditions de victoire.
  */
 
 #include <stdio.h>
@@ -22,7 +28,7 @@
 
 /*
  * Envoie un message complet au client.
- * Chaque message se termine par '\n'.
+ * Le caractère '\n' marque la fin du message.
  */
 int envoyerMessage(SOCKET socketClient, const char *message)
 {
@@ -58,16 +64,17 @@ int envoyerMessage(SOCKET socketClient, const char *message)
 }
 
 /*
- * Reçoit un message complet jusqu'à '\n'.
+ * Reçoit un message jusqu'au caractère '\n'.
+ * Cela évite de supposer qu'un appel à recv reçoit
+ * forcément un message TCP complet.
  */
 int recevoirMessage(SOCKET socketClient, char *message, int taille)
 {
     int position = 0;
+    char caractere;
 
     while (position < taille - 1)
     {
-        char caractere;
-
         int resultat = recv(socketClient, &caractere, 1, 0);
 
         if (resultat <= 0)
@@ -93,53 +100,16 @@ int recevoirMessage(SOCKET socketClient, char *message, int taille)
 }
 
 /*
- * Transmet au client la disposition de sa propre flotte.
- *
- * Le message contient 100 chiffres :
- * 0 = eau
- * 1 = bateau
- *
- * Le serveur et le client possèdent ainsi exactement
- * la même grille de bateaux pour le joueur 1.
- */
-int envoyerFlotte(SOCKET socketClient, Grille *flotte)
-{
-    char message[TAILLE_MESSAGE];
-    int position = 0;
-
-    position += snprintf(message, sizeof(message), "FLEET ");
-
-    for (int ligne = 0; ligne < TAILLE; ligne++)
-    {
-        for (int colonne = 0; colonne < TAILLE; colonne++)
-        {
-            int valeur = flotte->cases[ligne][colonne];
-
-            if (valeur != EAU && valeur != BATEAU)
-            {
-                return 0;
-            }
-
-            message[position++] = valeur == BATEAU ? '1' : '0';
-        }
-    }
-
-    message[position] = '\0';
-
-    return envoyerMessage(socketClient, message);
-}
-
-/*
  * Choisit une case aléatoire qui n'a pas encore été jouée.
  */
-void choisirTirAleatoire(Grille *tirs, int *ligne, int *colonne)
+void choisirTirAleatoire(Grille *tirs, int *ligneServeur, int *colonneServeur)
 {
     do
     {
-        *ligne = rand() % TAILLE;
-        *colonne = rand() % TAILLE;
+        *ligneServeur = rand() % TAILLE;
+        *colonneServeur = rand() % TAILLE;
     }
-    while (caseDejaJouee(tirs, *ligne, *colonne));
+    while (caseDejaJouee(tirs, *ligneServeur, *colonneServeur));
 }
 
 /*
@@ -152,23 +122,26 @@ void jouerPartie(SOCKET socketClient)
 
     char message[TAILLE_MESSAGE];
 
-    int ligne;
-    int colonne;
+    int ligneServeur;
+    int colonneServeur;
+
+    int ligneClient;
+    int colonneClient;
 
     int resultatClient;
     int resultatServeur;
 
     /*
-     * Initialisation des deux joueurs.
+     * Chaque joueur possède sa propre flotte
+     * et sa propre grille de tirs.
      */
     initialiserJoueur(&serveur);
     initialiserJoueur(&client);
 
     /*
-     * Le serveur crée les deux flottes.
+     * Placement aléatoire des deux flottes.
      */
-    if (!placerFlotteAleatoire(&serveur.bateaux) ||
-        !placerFlotteAleatoire(&client.bateaux))
+    if (!placerFlotteAleatoire(&serveur.bateaux))
     {
         printf("Erreur lors du placement des flottes.\n");
         return;
@@ -176,24 +149,43 @@ void jouerPartie(SOCKET socketClient)
 
     printf("\nNouvelle partie commencee.\n");
 
-    /*
-     * Le serveur annonce le début de la partie.
-     */
     if (!envoyerMessage(socketClient, "start"))
     {
-        printf("Impossible d'envoyer start.\n");
+        printf("Impossible d'envoyer le message start.\n");
         return;
     }
 
-    /*
-     * Le serveur transmet au client sa flotte.
-     * Le client ne doit pas générer une autre flotte.
-     */
-    if (!envoyerFlotte(socketClient, &client.bateaux))
+     if (!recevoirMessage(socketClient, message, sizeof(message)))
     {
-        printf("Impossible d'envoyer la flotte du client.\n");
+        printf("Impossible de recevoir la flotte du client.\n");
         return;
     }
+
+    if (strncmp(message, "FLEET ", 6) != 0 ||
+        strlen(message) != 6 + TAILLE * TAILLE)
+    {
+        printf("Format de flotte invalide.\n");
+        return;
+    }
+
+    for (int i = 0; i < TAILLE; i++)
+    {
+        for (int j = 0; j < TAILLE; j++)
+        {
+            char caseFlotte = message[6 + i * TAILLE + j];
+
+            if (caseFlotte == '1')
+            {
+                client.bateaux.cases[i][j] = BATEAU;
+            }
+            else if (caseFlotte != '0')
+            {
+                printf("Caractere invalide dans la flotte.\n");
+                return;
+            }
+        }
+    }
+
 
     /*
      * Boucle principale de la partie.
@@ -209,39 +201,39 @@ void jouerPartie(SOCKET socketClient)
             return;
         }
 
+        /*
+         * Le message doit respecter le format :
+         * SHOT ligne colonne
+         */
         char caractereEnTrop;
 
         if (sscanf(message, "SHOT %d %d %c",
-                   &ligne, &colonne, &caractereEnTrop) != 2)
+                   &ligneClient, &colonneClient, &caractereEnTrop) != 2)
         {
             printf("Message de tir invalide : %s\n", message);
             return;
         }
 
-        if (!coordonneeValide(ligne, colonne) ||
-            caseDejaJouee(&client.tirs, ligne, colonne))
+        if (!coordonneeValide(ligneClient, colonneClient) ||
+            caseDejaJouee(&client.tirs, ligneClient, colonneClient))
         {
             printf("Tir invalide ou deja joue.\n");
             return;
         }
 
-        printf("\nJoueur 1 : tir en ligne %d, colonne %d.\n",
-               ligne, colonne);
+        printf("Le joueur 1 tire en ligne %d, colonne %d.\n",
+               ligneClient, colonneClient);
 
         /*
-         * 2. Le tir du joueur 1 vise la flotte du serveur.
-         *
-         * client.tirs mémorise les tirs du joueur 1.
+         * 2. Le serveur vérifie le tir du client
+         * sur sa propre flotte.
          */
         resultatClient = tirer(
             &serveur.bateaux,
             &client.tirs,
-            ligne,
-            colonne
+            ligneClient,
+            colonneClient
         );
-
-        printf("Resultat du tir du joueur 1 : %s\n",
-               resultatClient == 1 ? "TOUCHE" : "RATE");
 
         /*
          * Si tous les bateaux du serveur sont touchés,
@@ -259,38 +251,40 @@ void jouerPartie(SOCKET socketClient)
         }
 
         /*
-         * 3. Le serveur choisit son tir.
-         *
-         * serveur.tirs mémorise les tirs du serveur
-         * contre la flotte du joueur 1.
+         * 3. Le serveur choisit son propre tir.
          */
-        choisirTirAleatoire(&serveur.tirs, &ligne, &colonne);
+        choisirTirAleatoire(
+            &serveur.tirs,
+            &ligneServeur,
+            &colonneServeur
+        );
 
-        printf("Joueur 2 (serveur) : tir en ligne %d, colonne %d.\n",
-               ligne, colonne);
+        printf("Le serveur tire en ligne %d, colonne %d.\n",
+               ligneServeur, colonneServeur);
 
         /*
-         * 4. Le tir du serveur vise la flotte du client.
+         * 4. Le serveur vérifie son tir
+         * sur la flotte du client.
          */
         resultatServeur = tirer(
             &client.bateaux,
             &serveur.tirs,
-            ligne,
-            colonne
+            ligneServeur,
+            colonneServeur
         );
 
-        printf("Resultat du tir du serveur : %s\n",
-               resultatServeur == 1 ? "TOUCHE" : "RATE");
-
         /*
-         * 5. Transmission au client des résultats.
+         * 5. Transmission des résultats au client.
          *
-         * continue ligneServeur colonneServeur
-         *          resultatClient resultatServeur
+         * Format :
+         * continue ligne colonne resultatClient resultatServeur
+         *
+         * 1 = touche
+         * 0 = rate
          */
         snprintf(message, sizeof(message),
                  "continue %d %d %d %d",
-                 ligne, colonne,
+                 ligneServeur, colonneServeur,
                  resultatClient, resultatServeur);
 
         if (!envoyerMessage(socketClient, message))
@@ -304,6 +298,10 @@ void jouerPartie(SOCKET socketClient)
          */
         if (victoire(&client.bateaux, &serveur.tirs))
         {
+            /*
+             * Le client doit confirmer la victoire du serveur
+             * en envoyant le message 2wins.
+             */
             if (!recevoirMessage(socketClient, message, sizeof(message)))
             {
                 printf("Le client s'est deconnecte.\n");
@@ -321,12 +319,14 @@ void jouerPartie(SOCKET socketClient)
 
             return;
         }
+
+        /*
+         * Si personne n'a gagné, la boucle recommence.
+         * Le serveur attend le prochain tir du client.
+         */
     }
 }
 
-/*
- * Programme principal du serveur.
- */
 int main(void)
 {
     WSADATA donneesWSA;
@@ -348,7 +348,10 @@ int main(void)
         return 1;
     }
 
-    srand((unsigned int)time(NULL) + 2U);
+    /*
+     * Initialisation du générateur aléatoire.
+     */
+    srand((unsigned int)time(NULL) + 2);
 
     /*
      * Création du socket serveur.
@@ -385,7 +388,7 @@ int main(void)
     }
 
     /*
-     * Mise en écoute du serveur.
+     * Le serveur commence à écouter les connexions.
      */
     if (listen(socketEcoute, SOMAXCONN) == SOCKET_ERROR)
     {
@@ -398,7 +401,8 @@ int main(void)
     printf("Serveur BNN V1 en attente sur le port %d...\n", PORT);
 
     /*
-     * Le serveur attend les connexions successives.
+     * Le serveur peut accepter un nouveau client
+     * après la fin ou la déconnexion d'une partie.
      */
     while (1)
     {
@@ -418,15 +422,21 @@ int main(void)
 
         jouerPartie(socketClient);
 
+        /*
+         * Fermeture de la connexion avec ce client.
+         */
         closesocket(socketClient);
 
         printf("Connexion client fermee.\n");
         printf("En attente d'un nouveau client...\n");
     }
 
+    /*
+     * Ces instructions sont conservées pour une fermeture
+     * propre si la boucle principale est interrompue.
+     */
     closesocket(socketEcoute);
     WSACleanup();
 
     return 0;
 }
-
