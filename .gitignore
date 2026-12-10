@@ -1,3 +1,9 @@
 ﻿*.exe
 *.out
 *.o
+
+# Binaires compilés et exécutables de test
+*.exe
+v2/serveur_v2
+v2/client_v2
+logique/test_logique
