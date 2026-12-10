@@ -163,7 +163,7 @@ int main(void) {
                         continue;
                     }
 
-                    snprintf(messageAEnvoyer, LG_MESSAGE, "continue %s", messageRecu);
+                    snprintf(messageAEnvoyer, LG_MESSAGE, "continue %.*s", LG_MESSAGE - 10, messageRecu);
                     send(sockAutre, messageAEnvoyer, strlen(messageAEnvoyer) + 1, 0);
                     parties[i].tour = (parties[i].tour == 1) ? 2 : 1;
                     printf("Partie %d : %s\n", i, messageAEnvoyer);

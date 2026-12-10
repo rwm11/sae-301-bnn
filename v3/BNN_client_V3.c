@@ -11,6 +11,13 @@
 #define LG_MESSAGE 256
 #define NB_CASES (TAILLE * TAILLE)
 
+static void envoyerMessageVictoire(int socketFd, int role) {
+    char msgFin[LG_MESSAGE];
+    int gagnant = (role == 1) ? 2 : 1;
+    snprintf(msgFin, LG_MESSAGE, "%dwins", gagnant);
+    send(socketFd, msgFin, strlen(msgFin) + 1, 0);
+}
+
 int main(int argc, char *argv[]) {
     int descripteurSocket;
     struct sockaddr_in sockaddrDistant;
@@ -101,8 +108,8 @@ int main(int argc, char *argv[]) {
             close(descripteurSocket);
             return 0;
         }
-        if (strcmp(message, "1wins") == 0) {
-            printf("Le Joueur 1 a gagne (1wins) !\n");
+        if (strcmp(message, "1wins") == 0 || strcmp(message, "2wins") == 0) {
+            printf("Fin de partie : %s !\n", message);
             close(descripteurSocket);
             return 0;
         }
@@ -113,8 +120,7 @@ int main(int argc, char *argv[]) {
             resultat = tirer(&joueur.bateaux, &joueur.tirs, t.ligne, t.colonne);
             printf("Joueur 1 a joue la case %d (resultat : %d).\n", caseAdverse, resultat);
             if (victoire(&joueur.bateaux, &joueur.tirs)) {
-                snprintf(message, LG_MESSAGE, "2wins");
-                send(descripteurSocket, message, strlen(message) + 1, 0);
+                envoyerMessageVictoire(descripteurSocket, role);
                 partieFinie = 1;
             }
         }
@@ -172,8 +178,7 @@ int main(int argc, char *argv[]) {
                 printf("Resultat sur vos bateaux : %d\n", resultat);
 
                 if (victoire(&joueur.bateaux, &joueur.tirs)) {
-                    snprintf(message, LG_MESSAGE, "2wins");
-                    send(descripteurSocket, message, strlen(message) + 1, 0);
+                    envoyerMessageVictoire(descripteurSocket, role);
                     break;
                 }
             }

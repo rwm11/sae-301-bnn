@@ -160,7 +160,7 @@ int main(void) {
                     break;
                 }
 
-                snprintf(messageAEnvoyer, LG_MESSAGE, "continue %s", messageRecu);
+                snprintf(messageAEnvoyer, LG_MESSAGE, "continue %.*s", LG_MESSAGE - 10, messageRecu);
                 if (tourJoueur == 1) {
                     send(socketJoueur2, messageAEnvoyer, strlen(messageAEnvoyer) + 1, 0);
                     tourJoueur = 2;
