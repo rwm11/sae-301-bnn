@@ -2,7 +2,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* Compatibilite reseau Windows (Winsock) / Linux (POSIX) */
+/* Compatibilite reseau Windows*/
 #ifdef _WIN32
     #ifndef _WIN32_WINNT
         #define _WIN32_WINNT 0x0600
@@ -54,7 +54,7 @@ void initialiserPartieArbitre(Joueur *j1, Joueur *j2) {
 
 int main(void) {
 #ifdef _WIN32
-    /* Initialisation obligatoire de Winsock sous Windows */
+    /* Initialisation de Winsock sous Windows */
     WSADATA wsaData;
     if (WSAStartup(MAKEWORD(2, 2), &wsaData) != 0) {
         printf("Erreur WSAStartup\n");
@@ -78,7 +78,7 @@ int main(void) {
     char messageAEnvoyer[LG_MESSAGE];
     int lus, i;
 
-    /* 1. Creation de la socket TCP d'ecoute */
+    /* Creation de la socket TCP d'ecoute */
     socketEcoute = (int)socket(AF_INET, SOCK_STREAM, 0);
     if (socketEcoute < 0) {
         perror("erreur socket");
@@ -101,7 +101,7 @@ int main(void) {
         return -2;
     }
 
-    /* 3. Mise en ecoute des connexions entrantes */
+    /* Mise en ecoute des connexions entrantes */
     if (listen(socketEcoute, 16) < 0) {
         perror("erreur listen");
         FERMER_SOCKET(socketEcoute);
@@ -110,7 +110,7 @@ int main(void) {
 
     printf("Serveur arbitre V3 (2 joueurs + spectateurs) en ecoute sur le port %d...\n", PORT);
 
-    /* Boucle principale : enchainer les parties */
+    /* Boucle principale qui va enchainer les parties */
     while (1) {
         nbSpectateurs = 0;
         nbCoupsHistorique = 0;
@@ -180,7 +180,7 @@ int main(void) {
                     if (nbSpectateurs < MAX_SPECTATEURS) {
                         spectateurs[nbSpectateurs++] = sockSpec;
                         send(sockSpec, "spectateur", (int)strlen("spectateur") + 1, 0);
-                        /* Envoi de l'etat courant (historique des coups deja joues) */
+                        /* Envoi de l'etat courant à partir de l'historique des coups deja joues par les joueurs */
                         int h;
                         for (h = 0; h < nbCoupsHistorique; h++) {
                             send(sockSpec, historique[h], (int)strlen(historique[h]) + 1, 0);
@@ -238,7 +238,7 @@ int main(void) {
                     break;
                 }
 
-                /* Sinon : envoi de "continue <case> <resultat>" a l'autre joueur et aux spectateurs */
+                /* Sinon, on envoi de "continue <case> <resultat>" a l'autre joueur et aux spectateurs */
                 snprintf(messageAEnvoyer, LG_MESSAGE, "continue %d %d", caseJouee, resultat);
                 if (nbCoupsHistorique < MAX_COUPS) {
                     strncpy(historique[nbCoupsHistorique++], messageAEnvoyer, LG_MESSAGE - 1);

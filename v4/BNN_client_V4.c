@@ -2,7 +2,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* Compatibilite reseau Windows (Winsock) / Linux (POSIX) */
 #ifdef _WIN32
     #ifndef _WIN32_WINNT
         #define _WIN32_WINNT 0x0600
@@ -26,7 +25,7 @@
 
 int main(int argc, char *argv[]) {
 #ifdef _WIN32
-    /* Initialisation obligatoire de Winsock sous Windows */
+    /* Initialisation de Winsock sous Windows */
     WSADATA wsaData;
     if (WSAStartup(MAKEWORD(2, 2), &wsaData) != 0) {
         printf("Erreur WSAStartup\n");
@@ -65,21 +64,21 @@ int main(int argc, char *argv[]) {
     placerBateau(&joueur.bateaux, 1, 1);
     placerBateauHorizontal(&joueur.bateaux, 4, 2, 3);
 
-    /* 1. Creation de la socket client TCP */
+    /* Creation de la socket client TCP */
     descripteurSocket = (int)socket(AF_INET, SOCK_STREAM, 0);
     if (descripteurSocket < 0) {
         perror("erreur socket");
         return -1;
     }
 
-    /* 2. Configuration de l'adresse distante du serveur */
+    /* Configuration de l'adresse distante du serveur */
     longueurAdresse = sizeof(sockaddrDistant);
     memset(&sockaddrDistant, 0x00, longueurAdresse);
     sockaddrDistant.sin_family = AF_INET;
     sockaddrDistant.sin_port = htons(port_dest);
     inet_pton(AF_INET, ip_dest, &sockaddrDistant.sin_addr);
 
-    /* 3. Connexion au serveur */
+    /* Connexion au serveur */
     if (connect(descripteurSocket, (struct sockaddr *)&sockaddrDistant, longueurAdresse) == -1) {
         perror("erreur connect");
         FERMER_SOCKET(descripteurSocket);
@@ -87,7 +86,7 @@ int main(int argc, char *argv[]) {
     }
     printf("Connexion etablie avec %s:%d\n", ip_dest, port_dest);
 
-    /* 4. Reception du message de demarrage et du role ("start 1" ou "start 2") */
+    /* Reception du message de demarrage et du role ("start 1" ou "start 2") */
     memset(message, 0, LG_MESSAGE);
     nb = recv(descripteurSocket, message, LG_MESSAGE - 1, 0);
     if (nb <= 0) {
@@ -99,7 +98,7 @@ int main(int argc, char *argv[]) {
     sscanf(message, "start %d", &role);
     printf("La partie commence ! Vous etes le Joueur %d.\n", role);
 
-    /* Si Joueur 2 : attend le premier tir du Joueur 1 avant de jouer */
+    /* Si le joueur 2 attend le premier tir du Joueur 1 avant de jouer */
     if (role == 2) {
         printf("En attente du premier tir du Joueur 1...\n");
         memset(message, 0, LG_MESSAGE);
