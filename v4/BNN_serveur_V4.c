@@ -2,7 +2,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* Compatibilite reseau Windows (Winsock) / Linux (POSIX) */
 #ifdef _WIN32
     #ifndef _WIN32_WINNT
         #define _WIN32_WINNT 0x0600
@@ -67,7 +66,7 @@ void libererPartie(Partie *p) {
 
 int main(void) {
 #ifdef _WIN32
-    /* Initialisation obligatoire de Winsock sous Windows */
+    /* Initialisation de Winsock sous Windows */
     WSADATA wsaData;
     if (WSAStartup(MAKEWORD(2, 2), &wsaData) != 0) {
         printf("Erreur WSAStartup\n");
@@ -92,7 +91,7 @@ int main(void) {
         parties[i].tour = 1;
     }
 
-    /* 1. Creation de la socket TCP d'ecoute */
+    /* Creation de la socket TCP d'ecoute */
     socketEcoute = (int)socket(AF_INET, SOCK_STREAM, 0);
     if (socketEcoute < 0) {
         perror("erreur socket");
@@ -102,7 +101,7 @@ int main(void) {
     int oui = 1;
     setsockopt(socketEcoute, SOL_SOCKET, SO_REUSEADDR, (const char *)&oui, sizeof(oui));
 
-    /* 2. Association au port 5000 */
+    /* Association au port 5000 */
     memset(&addrLocal, 0, sizeof(addrLocal));
     addrLocal.sin_family = AF_INET;
     addrLocal.sin_port = htons(PORT);
@@ -114,7 +113,7 @@ int main(void) {
         return -2;
     }
 
-    /* 3. Mise en ecoute */
+    /* Mise en ecoute */
     if (listen(socketEcoute, 16) < 0) {
         perror("erreur listen");
         FERMER_SOCKET(socketEcoute);
@@ -123,7 +122,7 @@ int main(void) {
 
     printf("Serveur arbitre multi-parties V4 en ecoute sur le port %d...\n", PORT);
 
-    /* Boucle principale : multiplexage via select() de toutes les parties actives */
+    /* Boucle principale qui met en avant un multiplexage via select() de toutes les parties actives */
     while (1) {
         fd_set lecture;
         FD_ZERO(&lecture);
@@ -148,7 +147,7 @@ int main(void) {
             break;
         }
 
-        /* Nouvelle connexion client : association a une partie en attente ou creation d'une nouvelle */
+        /* Nouvelle connexion client qui va associer a une partie en attente ou creation d'une nouvelle */
         if (FD_ISSET(socketEcoute, &lecture)) {
             longueurAdresse = sizeof(addrClient);
             int sockClient = (int)accept(socketEcoute, (struct sockaddr *)&addrClient, &longueurAdresse);
