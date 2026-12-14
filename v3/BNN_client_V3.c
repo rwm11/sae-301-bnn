@@ -2,7 +2,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* Compatibilite reseau Windows (Winsock) / Linux (POSIX) */
+/* Compatibilite reseau Windows*/
 #ifdef _WIN32
     #ifndef _WIN32_WINNT
         #define _WIN32_WINNT 0x0600
@@ -65,7 +65,7 @@ int main(int argc, char *argv[]) {
     placerBateau(&joueur.bateaux, 1, 1);
     placerBateauHorizontal(&joueur.bateaux, 4, 2, 3);
 
-    /* 1. Creation de la socket client TCP */
+    /* Creation de la socket client TCP */
     descripteurSocket = (int)socket(AF_INET, SOCK_STREAM, 0);
     if (descripteurSocket < 0) {
         perror("erreur socket");
@@ -87,7 +87,7 @@ int main(int argc, char *argv[]) {
     }
     printf("Connexion etablie avec %s:%d\n", ip_dest, port_dest);
 
-    /* 4. Reception du role attribue par le serveur ("start 1", "start 2" ou "spectateur") */
+    /* Reception du role attribue par le serveur ("start 1", "start 2" ou "spectateur") */
     memset(message, 0, LG_MESSAGE);
     nb = recv(descripteurSocket, message, LG_MESSAGE - 1, 0);
     if (nb <= 0) {
@@ -96,7 +96,7 @@ int main(int argc, char *argv[]) {
         return -3;
     }
 
-    /* Mode Spectateur : recoit l'etat courant et les coups diffuses, ne joue pas */
+    /* Ajout du mode Spectateur qui va recoivre l'etat courant et les coups diffuses*/
     if (strcmp(message, "spectateur") == 0) {
         printf("Vous etes connecte en SPECTATEUR (observation de la partie).\n");
         while (1) {
@@ -124,7 +124,7 @@ int main(int argc, char *argv[]) {
     sscanf(message, "start %d", &role);
     printf("La partie commence ! Vous etes le Joueur %d.\n", role);
 
-    /* Si Joueur 2 : attend d'abord le premier tir du Joueur 1 */
+    /* Si le joueur 2 attend d'abord le premier tir du Joueur 1 */
     if (role == 2) {
         printf("En attente du premier tir du Joueur 1...\n");
         memset(message, 0, LG_MESSAGE);
