@@ -1,10 +1,10 @@
-## SAE S3 - Sockets
+# SAE S3 - Sockets
 **Membres du groupe :**
 - TALBI Marouan TP.D (propriétaire du GitHub)
 - GAUGAIN Mathys TP.B
 - PAEPE Théo TP.A
 - LECLERC Arthur TP.B
----
+
 
 ## Lancement des versions
 **Prérequis :**
