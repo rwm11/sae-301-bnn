@@ -6,7 +6,7 @@
 - LECLERC Arthur TP.B
 ---
 
-### Lancement des versions
+## Lancement des versions
 **Prérequis :**
 **Compilation :**
 - Posséder le compilateur `gcc`.
@@ -30,5 +30,23 @@ Puis chaque utilisateur exécute le programme client :
 ```c
 ./nomProgrammeClient.exe
 ```
+
+## Détails des différentes versions 
+**V0 :**
+Le client voit la grille de ses tirs.
+
+**V1 :**
+- Le client a sa propre grille de bateaux (généré automatiquement).
+- Le serveur joue contre lui.
+
+**V2 :**
+- Le serveur sert maintenant d'intermédiaire.
+- Deux joueurs jouent l'un contre l'autre.
+
+**V3 :**
+- La partie peut maintenant être visionnée par d'autres clients connectés
+
+**V4 :**
+- Le serveur peut gérer plusieurs parties en simultanées
 
 
