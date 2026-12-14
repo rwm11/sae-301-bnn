@@ -10,7 +10,7 @@
 **Prérequis :**
 - Posséder le compilateur `gcc`.
 - Posséder un OS Windows ou une VM Windows.
-- 
+
 **Compilation :**
 Pour compiler les différentes versions du projet, exécutez, dans le dossier de la version que vous souhaitez compiler, la commande suivante :
 
