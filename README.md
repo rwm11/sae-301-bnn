@@ -8,10 +8,10 @@
 
 ## Lancement des versions
 **Prérequis :**
-**Compilation :**
 - Posséder le compilateur `gcc`.
 - Posséder un OS Windows ou une VM Windows.
-
+- 
+**Compilation :**
 Pour compiler les différentes versions du projet, exécutez, dans le dossier de la version que vous souhaitez compiler, la commande suivante :
 
 ```c
@@ -33,7 +33,7 @@ Puis chaque utilisateur exécute le programme client :
 
 ## Détails des différentes versions 
 **V0 :**
-Le client voit la grille de ses tirs.
+- Le client voit la grille de ses tirs.
 
 **V1 :**
 - Le client a sa propre grille de bateaux (généré automatiquement).
