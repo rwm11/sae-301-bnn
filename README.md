@@ -1,0 +1,34 @@
+## SAE S3 - Sockets
+**Membres du groupe :**
+- TALBI Marouan TP.D (propriétaire du GitHub)
+- GAUGAIN Mathys TP.B
+- PAEPE Théo TP.A
+- LECLERC Arthur TP.B
+---
+
+### Lancement des versions
+**Prérequis :**
+**Compilation :**
+- Posséder le compilateur `gcc`.
+- Posséder un OS Windows ou une VM Windows.
+
+Pour compiler les différentes versions du projet, exécutez, dans le dossier de la version que vous souhaitez compiler, la commande suivante :
+
+```c
+gcc leProgamme.c ../logique/logique.c -o nomExecutable.exe
+```
+
+**Lancement du projet :**
+- Les versions V0 et V1 ne nécessitent pas d'autres joueurs pour fonctionner. Vous pouvez utiliser votre adresse locale (127.0.0.1) pour lancer le programme client.
+- Pour les versions de la V2 à la V4, il est nécessaire d'utiliser l'adresse du réseau sur lequel vous êtes connécté pour que les clients puissent se connecter à votre serveur.
+
+Pour lancer une partie. Exécutez d'abord le serveur :
+```c
+./nomDuServeur.exe
+```
+Puis chaque utilisateur exécute le programme client :
+```c
+./nomProgrammeClient.exe
+```
+
+
