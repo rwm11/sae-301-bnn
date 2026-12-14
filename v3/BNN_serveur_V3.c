@@ -1,14 +1,27 @@
+/*
+ * BATAILLE NAVALE - SERVEUR V3
+ *
+ * Compatible Windows (Winsock) et Linux (sockets POSIX).
+ * Le serveur arbitre la partie : il conserve les deux flottes,
+ * valide les tirs et annonce le resultat a tous les participants.
+ * Il accepte egalement des spectateurs pendant une partie.
+ *
+ * Tous les messages texte se terminent par '\n'.
+ */
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-/* Compatibilite reseau Windows (Winsock) / Linux (POSIX) */
 #ifdef _WIN32
     #ifndef _WIN32_WINNT
         #define _WIN32_WINNT 0x0600
     #endif
     #include <winsock2.h>
     #include <ws2tcpip.h>
+    typedef SOCKET Socket;
+    typedef int LongueurAdresse;
+    #define SOCKET_INVALIDE INVALID_SOCKET
     #define FERMER_SOCKET(s) closesocket(s)
 #else
     #include <unistd.h>
@@ -17,6 +30,9 @@
     #include <sys/select.h>
     #include <netinet/in.h>
     #include <arpa/inet.h>
+    typedef int Socket;
+    typedef socklen_t LongueurAdresse;
+    #define SOCKET_INVALIDE (-1)
     #define FERMER_SOCKET(s) close(s)
 #endif
 
@@ -25,246 +41,447 @@
 #define PORT 5000
 #define LG_MESSAGE 256
 #define MAX_SPECTATEURS 16
-#define MAX_COUPS (TAILLE * TAILLE * 2)
+#define MAX_HISTORIQUE (NB_CASES * 2)
 
-/* Envoie un message a tous les spectateurs connectes */
-void diffuserSpectateurs(int spectateurs[], int nbSpectateurs, const char *msg) {
-    int i;
-    for (i = 0; i < nbSpectateurs; i++) {
-        if (spectateurs[i] >= 0) {
-            send(spectateurs[i], msg, (int)strlen(msg) + 1, 0);
-        }
-    }
-}
-
-/* Initialise les flottes des deux joueurs cote serveur (arbitre) */
-void initialiserPartieArbitre(Joueur *j1, Joueur *j2) {
-    initialiserJoueur(j1);
-    initialiserGrille(&j1->bateaux);
-    initialiserGrille(&j1->tirs);
-    placerBateau(&j1->bateaux, 1, 1);
-    placerBateauHorizontal(&j1->bateaux, 4, 2, 3);
-
-    initialiserJoueur(j2);
-    initialiserGrille(&j2->bateaux);
-    initialiserGrille(&j2->tirs);
-    placerBateau(&j2->bateaux, 1, 1);
-    placerBateauHorizontal(&j2->bateaux, 4, 2, 3);
-}
-
-int main(void) {
+/* Sous Windows, le premier parametre de select est ignore. */
 #ifdef _WIN32
-    /* Initialisation obligatoire de Winsock sous Windows */
-    WSADATA wsaData;
-    if (WSAStartup(MAKEWORD(2, 2), &wsaData) != 0) {
-        printf("Erreur WSAStartup\n");
-        return -1;
-    }
+    #define PARAMETRE_SELECT(maximum) 0
+#else
+    #define PARAMETRE_SELECT(maximum) ((int)(maximum) + 1)
 #endif
 
-    int socketEcoute;
-    struct sockaddr_in addrLocal, addrClient;
-    socklen_t longueurAdresse;
+/*
+ * Envoie un message complet termine par '\n'.
+ * La boucle gere les envois partiels possibles avec TCP.
+ */
+static int envoyerMessage(Socket socket, const char *message)
+{
+    char buffer[LG_MESSAGE];
+    size_t longueur = strlen(message);
+    size_t total = 0;
 
-    int socketJoueur1, socketJoueur2;
-    int spectateurs[MAX_SPECTATEURS];
-    int nbSpectateurs;
-
-    /* Historique des messages de coups pour synchroniser les spectateurs tardifs */
-    char historique[MAX_COUPS][LG_MESSAGE];
-    int nbCoupsHistorique;
-
-    char messageRecu[LG_MESSAGE];
-    char messageAEnvoyer[LG_MESSAGE];
-    int lus, i;
-
-    /* 1. Creation de la socket TCP d'ecoute */
-    socketEcoute = (int)socket(AF_INET, SOCK_STREAM, 0);
-    if (socketEcoute < 0) {
-        perror("erreur socket");
-        return -1;
+    if (longueur + 2 > sizeof(buffer)) {
+        return 0;
     }
 
-    /* Reutilisation immediate du port en cas de relance */
-    int oui = 1;
-    setsockopt(socketEcoute, SOL_SOCKET, SO_REUSEADDR, (const char *)&oui, sizeof(oui));
+    memcpy(buffer, message, longueur);
+    buffer[longueur] = '\n';
+    longueur++;
 
-    /* 2. Association de la socket au port 5000 sur toutes les interfaces */
-    memset(&addrLocal, 0, sizeof(addrLocal));
-    addrLocal.sin_family = AF_INET;
-    addrLocal.sin_port = htons(PORT);
-    addrLocal.sin_addr.s_addr = htonl(INADDR_ANY);
-
-    if (bind(socketEcoute, (struct sockaddr *)&addrLocal, sizeof(addrLocal)) < 0) {
-        perror("erreur bind");
-        FERMER_SOCKET(socketEcoute);
-        return -2;
+    while (total < longueur) {
+        int envoyes = send(socket, buffer + total,
+                           (int)(longueur - total), 0);
+        if (envoyes <= 0) {
+            return 0;
+        }
+        total += (size_t)envoyes;
     }
 
-    /* 3. Mise en ecoute des connexions entrantes */
-    if (listen(socketEcoute, 16) < 0) {
-        perror("erreur listen");
-        FERMER_SOCKET(socketEcoute);
-        return -3;
+    return 1;
+}
+
+/* Lit une ligne complete sur une socket TCP. */
+static int recevoirMessage(Socket socket, char *message, int capacite)
+{
+    int position = 0;
+    char caractere;
+
+    while (position < capacite - 1) {
+        int recus = recv(socket, &caractere, 1, 0);
+
+        if (recus == 0) {
+            return 0;
+        }
+        if (recus < 0) {
+            return -1;
+        }
+
+        if (caractere == '\n') {
+            message[position] = '\0';
+            return 1;
+        }
+
+        if (caractere != '\r') {
+            message[position++] = caractere;
+        }
     }
 
-    printf("Serveur arbitre V3 (2 joueurs + spectateurs) en ecoute sur le port %d...\n", PORT);
+    message[position] = '\0';
+    return -1;
+}
 
-    /* Boucle principale : enchainer les parties */
-    while (1) {
-        nbSpectateurs = 0;
-        nbCoupsHistorique = 0;
-        for (i = 0; i < MAX_SPECTATEURS; i++) {
-            spectateurs[i] = -1;
+/* Envoie un meme message aux deux joueurs. */
+static int envoyerAuxJoueurs(Socket joueurs[2], const char *message)
+{
+    int ok1 = envoyerMessage(joueurs[0], message);
+    int ok2 = envoyerMessage(joueurs[1], message);
+    return ok1 && ok2;
+}
+
+/*
+ * Recoit et verifie la flotte d'un joueur.
+ * Le message doit contenir exactement 100 chiffres (0 ou 1)
+ * et 17 cases de bateau, correspondant a la flotte du projet.
+ */
+static int recevoirFlotte(Socket socket, Grille *flotte)
+{
+    char message[LG_MESSAGE];
+    int nombreBateaux = 0;
+
+    if (recevoirMessage(socket, message, sizeof(message)) != 1) {
+        return 0;
+    }
+
+    if (strncmp(message, "FLEET ", 6) != 0 ||
+        strlen(message) != 6 + NB_CASES) {
+        return 0;
+    }
+
+    initialiserGrille(flotte);
+
+    for (int i = 0; i < NB_CASES; i++) {
+        char valeur = message[6 + i];
+
+        if (valeur != '0' && valeur != '1') {
+            return 0;
         }
 
-        /* Attente des deux premiers clients (Joueur 1 puis Joueur 2) */
-        printf("Attente du Joueur 1...\n");
-        longueurAdresse = sizeof(addrClient);
-        socketJoueur1 = (int)accept(socketEcoute, (struct sockaddr *)&addrClient, &longueurAdresse);
-        if (socketJoueur1 < 0) {
-            perror("erreur accept joueur 1");
-            continue;
+        if (valeur == '1') {
+            int ligne = i / TAILLE;
+            int colonne = i % TAILLE;
+            flotte->cases[ligne][colonne] = BATEAU;
+            nombreBateaux++;
         }
-        printf("Joueur 1 connecte.\n");
+    }
 
-        printf("Attente du Joueur 2...\n");
-        longueurAdresse = sizeof(addrClient);
-        socketJoueur2 = (int)accept(socketEcoute, (struct sockaddr *)&addrClient, &longueurAdresse);
-        if (socketJoueur2 < 0) {
-            perror("erreur accept joueur 2");
-            FERMER_SOCKET(socketJoueur1);
-            continue;
+    return nombreBateaux == 17;
+}
+
+/* Envoie un coup a tous les spectateurs encore connectes. */
+static void diffuserSpectateurs(Socket spectateurs[],
+                                const char *message)
+{
+    for (int i = 0; i < MAX_SPECTATEURS; i++) {
+        if (spectateurs[i] != SOCKET_INVALIDE) {
+            if (!envoyerMessage(spectateurs[i], message)) {
+                FERMER_SOCKET(spectateurs[i]);
+                spectateurs[i] = SOCKET_INVALIDE;
+            }
         }
-        printf("Joueur 2 connecte.\n");
+    }
+}
 
-        /* Initialisation de l'etat de la partie cote serveur arbitre */
-        Joueur j1, j2;
-        initialiserPartieArbitre(&j1, &j2);
+/* Ajoute un spectateur et lui transmet les coups deja joues. */
+static void ajouterSpectateur(Socket socket,
+                              Socket spectateurs[],
+                              char historique[][LG_MESSAGE],
+                              int nbHistorique)
+{
+    int place = -1;
 
-        /* Envoi des messages de demarrage avec attribution des roles */
-        send(socketJoueur1, "start 1", (int)strlen("start 1") + 1, 0);
-        send(socketJoueur2, "start 2", (int)strlen("start 2") + 1, 0);
+    for (int i = 0; i < MAX_SPECTATEURS; i++) {
+        if (spectateurs[i] == SOCKET_INVALIDE) {
+            place = i;
+            break;
+        }
+    }
 
-        int tourJoueur = 1;
-        int partieTerminee = 0;
+    if (place == -1) {
+        printf("Limite de spectateurs atteinte.\n");
+        FERMER_SOCKET(socket);
+        return;
+    }
 
-        /* Boucle de jeu avec surveillance simultanee des joueurs et des nouveaux spectateurs */
-        while (!partieTerminee) {
-            fd_set lecture;
-            FD_ZERO(&lecture);
-            FD_SET(socketEcoute, &lecture);
+    spectateurs[place] = socket;
 
-            int sockActif = (tourJoueur == 1) ? socketJoueur1 : socketJoueur2;
-            FD_SET(sockActif, &lecture);
+    if (!envoyerMessage(socket, "spectateur")) {
+        FERMER_SOCKET(socket);
+        spectateurs[place] = SOCKET_INVALIDE;
+        return;
+    }
 
-            int maxFd = socketEcoute;
-            if (sockActif > maxFd) maxFd = sockActif;
+    /* Rejoue l'historique pour que le spectateur comprenne la partie en cours. */
+    for (int i = 0; i < nbHistorique; i++) {
+        if (!envoyerMessage(socket, historique[i])) {
+            FERMER_SOCKET(socket);
+            spectateurs[place] = SOCKET_INVALIDE;
+            return;
+        }
+    }
 
-            for (i = 0; i < nbSpectateurs; i++) {
-                if (spectateurs[i] >= 0) {
-                    FD_SET(spectateurs[i], &lecture);
-                    if (spectateurs[i] > maxFd) maxFd = spectateurs[i];
+    printf("Un spectateur a rejoint la partie.\n");
+}
+
+/* Initialise les deux structures de joueurs avant de recevoir leurs flottes. */
+static void initialiserJoueurs(Joueur joueurs[2])
+{
+    initialiserJoueur(&joueurs[0]);
+    initialiserJoueur(&joueurs[1]);
+
+    initialiserGrille(&joueurs[0].bateaux);
+    initialiserGrille(&joueurs[0].tirs);
+    initialiserGrille(&joueurs[1].bateaux);
+    initialiserGrille(&joueurs[1].tirs);
+}
+
+/* Gere une partie complete entre deux joueurs et zero a seize spectateurs. */
+static void jouerPartie(Socket socketEcoute, Socket joueurs[2])
+{
+    Joueur etat[2];
+    Socket spectateurs[MAX_SPECTATEURS];
+    char historique[MAX_HISTORIQUE][LG_MESSAGE];
+    char message[LG_MESSAGE];
+    int nbHistorique = 0;
+    int joueurActif = 0; /* 0 = joueur 1, 1 = joueur 2 */
+    int partieTerminee = 0;
+
+    for (int i = 0; i < MAX_SPECTATEURS; i++) {
+        spectateurs[i] = SOCKET_INVALIDE;
+    }
+
+    initialiserJoueurs(etat);
+
+    /* Attribution des roles : le premier client est le joueur 1. */
+    if (!envoyerMessage(joueurs[0], "start 1") ||
+        !envoyerMessage(joueurs[1], "start 2")) {
+        printf("Impossible d'envoyer les messages de demarrage.\n");
+        return;
+    }
+
+    /* Le serveur recupere les deux flottes : elles deviennent la reference. */
+    printf("Reception de la flotte du joueur 1...\n");
+    if (!recevoirFlotte(joueurs[0], &etat[0].bateaux)) {
+        printf("Flotte du joueur 1 invalide ou connexion perdue.\n");
+        return;
+    }
+
+    printf("Reception de la flotte du joueur 2...\n");
+    if (!recevoirFlotte(joueurs[1], &etat[1].bateaux)) {
+        printf("Flotte du joueur 2 invalide ou connexion perdue.\n");
+        return;
+    }
+
+    printf("Les deux flottes sont recues. La partie commence.\n");
+
+    /*
+     * select surveille :
+     * - la socket d'ecoute pour accepter un spectateur ;
+     * - la socket du joueur dont c'est le tour ;
+     * - les sockets des spectateurs pour detecter leur deconnexion.
+     */
+    while (!partieTerminee) {
+        fd_set lectures;
+        Socket socketActive = joueurs[joueurActif];
+        Socket maximum = socketEcoute;
+
+        FD_ZERO(&lectures);
+        FD_SET(socketEcoute, &lectures);
+        FD_SET(socketActive, &lectures);
+
+        if (socketActive > maximum) {
+            maximum = socketActive;
+        }
+
+        for (int i = 0; i < MAX_SPECTATEURS; i++) {
+            if (spectateurs[i] != SOCKET_INVALIDE) {
+                FD_SET(spectateurs[i], &lectures);
+                if (spectateurs[i] > maximum) {
+                    maximum = spectateurs[i];
                 }
             }
+        }
 
-            if (select(maxFd + 1, &lecture, NULL, NULL, NULL) < 0) {
-                perror("erreur select");
+        if (select(PARAMETRE_SELECT(maximum), &lectures,
+                   NULL, NULL, NULL) < 0) {
+            perror("Erreur select");
+            break;
+        }
+
+        /* Un nouveau client peut rejoindre en tant que spectateur. */
+        if (FD_ISSET(socketEcoute, &lectures)) {
+            Socket nouveau = accept(socketEcoute, NULL, NULL);
+            if (nouveau != SOCKET_INVALIDE) {
+                ajouterSpectateur(nouveau, spectateurs,
+                                  historique, nbHistorique);
+            }
+        }
+
+        /* Detecte les spectateurs qui ont ferme leur connexion. */
+        for (int i = 0; i < MAX_SPECTATEURS; i++) {
+            if (spectateurs[i] != SOCKET_INVALIDE &&
+                FD_ISSET(spectateurs[i], &lectures)) {
+                char temporaire[16];
+                int recus = recv(spectateurs[i], temporaire,
+                                 sizeof(temporaire), 0);
+                if (recus <= 0) {
+                    FERMER_SOCKET(spectateurs[i]);
+                    spectateurs[i] = SOCKET_INVALIDE;
+                }
+            }
+        }
+
+        /* Reception du tir du joueur dont c'est le tour. */
+        if (FD_ISSET(socketActive, &lectures)) {
+            int ligne, colonne;
+            int resultat;
+            int joueurAdverse = 1 - joueurActif;
+            int aGagne;
+            int prochainJoueur;
+            int joueurNumero = joueurActif + 1;
+
+            if (recevoirMessage(socketActive, message,
+                                sizeof(message)) != 1) {
+                printf("Le joueur %d s'est deconnecte.\n", joueurNumero);
                 break;
             }
 
-            /* Connexion d'un nouveau spectateur pendant la partie */
-            if (FD_ISSET(socketEcoute, &lecture)) {
-                int sockSpec = (int)accept(socketEcoute, NULL, NULL);
-                if (sockSpec >= 0) {
-                    if (nbSpectateurs < MAX_SPECTATEURS) {
-                        spectateurs[nbSpectateurs++] = sockSpec;
-                        send(sockSpec, "spectateur", (int)strlen("spectateur") + 1, 0);
-                        /* Envoi de l'etat courant (historique des coups deja joues) */
-                        int h;
-                        for (h = 0; h < nbCoupsHistorique; h++) {
-                            send(sockSpec, historique[h], (int)strlen(historique[h]) + 1, 0);
-                        }
-                        printf("Nouveau spectateur connecte (total : %d).\n", nbSpectateurs);
-                    } else {
-                        FERMER_SOCKET(sockSpec);
-                    }
-                }
+            if (sscanf(message, "SHOT %d %d", &ligne, &colonne) != 2) {
+                envoyerMessage(socketActive, "ERROR format attendu : SHOT ligne colonne");
+                continue;
             }
 
-            /* Verification d'une eventuelle deconnexion d'un spectateur */
-            for (i = 0; i < nbSpectateurs; i++) {
-                if (spectateurs[i] >= 0 && FD_ISSET(spectateurs[i], &lecture)) {
-                    char tmp[16];
-                    if (recv(spectateurs[i], tmp, sizeof(tmp), 0) <= 0) {
-                        FERMER_SOCKET(spectateurs[i]);
-                        spectateurs[i] = -1;
-                    }
-                }
+            /* tirer() verifie les limites et empeche de rejouer une case. */
+            resultat = tirer(&etat[joueurAdverse].bateaux,
+                             &etat[joueurActif].tirs, ligne, colonne);
+
+            if (resultat == -1) {
+                envoyerMessage(socketActive, "ERROR coordonnees invalides");
+                continue;
+            }
+            if (resultat == -2) {
+                envoyerMessage(socketActive, "ERROR case deja jouee");
+                continue;
             }
 
-            /* Reception du coup du joueur actif */
-            if (FD_ISSET(sockActif, &lecture)) {
-                memset(messageRecu, 0, LG_MESSAGE);
-                lus = recv(sockActif, messageRecu, LG_MESSAGE - 1, 0);
-                if (lus <= 0) {
-                    printf("Joueur %d deconnecte.\n", tourJoueur);
-                    partieTerminee = 1;
-                    break;
-                }
+            aGagne = victoire(&etat[joueurAdverse].bateaux,
+                              &etat[joueurActif].tirs);
 
-                int caseJouee = atoi(messageRecu);
-                int ligne = (caseJouee - 1) / TAILLE;
-                int colonne = (caseJouee - 1) % TAILLE;
+            /* 0 signifie que le coup est gagnant et qu'aucun tour ne suit. */
+            prochainJoueur = aGagne ? 0 : joueurAdverse + 1;
 
-                /* L'arbitre valide le tir, met a jour les grilles et teste la victoire */
-                int resultat;
-                int aGagne = 0;
-                if (tourJoueur == 1) {
-                    resultat = tirer(&j2.bateaux, &j1.tirs, ligne, colonne);
-                    aGagne = victoire(&j2.bateaux, &j1.tirs);
-                } else {
-                    resultat = tirer(&j1.bateaux, &j2.tirs, ligne, colonne);
-                    aGagne = victoire(&j1.bateaux, &j2.tirs);
-                }
+            snprintf(message, sizeof(message),
+                     "continue %d %d %d %d %d",
+                     joueurNumero, ligne, colonne, resultat, prochainJoueur);
 
-                if (aGagne) {
-                    const char *msgVictoire = (tourJoueur == 1) ? "1wins" : "2wins";
-                    send(socketJoueur1, msgVictoire, (int)strlen(msgVictoire) + 1, 0);
-                    send(socketJoueur2, msgVictoire, (int)strlen(msgVictoire) + 1, 0);
-                    diffuserSpectateurs(spectateurs, nbSpectateurs, msgVictoire);
-                    printf("Fin de partie V3 : %s\n", msgVictoire);
-                    partieTerminee = 1;
-                    break;
-                }
+            /* Conserve le coup pour les spectateurs qui arriveront plus tard. */
+            if (nbHistorique < MAX_HISTORIQUE) {
+                strncpy(historique[nbHistorique], message, LG_MESSAGE - 1);
+                historique[nbHistorique][LG_MESSAGE - 1] = '\0';
+                nbHistorique++;
+            }
 
-                /* Sinon : envoi de "continue <case> <resultat>" a l'autre joueur et aux spectateurs */
-                snprintf(messageAEnvoyer, LG_MESSAGE, "continue %d %d", caseJouee, resultat);
-                if (nbCoupsHistorique < MAX_COUPS) {
-                    strncpy(historique[nbCoupsHistorique++], messageAEnvoyer, LG_MESSAGE - 1);
-                }
+            if (!envoyerAuxJoueurs(joueurs, message)) {
+                printf("Erreur lors de la diffusion du coup aux joueurs.\n");
+                break;
+            }
+            diffuserSpectateurs(spectateurs, message);
 
-                if (tourJoueur == 1) {
-                    send(socketJoueur2, messageAEnvoyer, (int)strlen(messageAEnvoyer) + 1, 0);
-                    tourJoueur = 2;
-                } else {
-                    send(socketJoueur1, messageAEnvoyer, (int)strlen(messageAEnvoyer) + 1, 0);
-                    tourJoueur = 1;
-                }
-                diffuserSpectateurs(spectateurs, nbSpectateurs, messageAEnvoyer);
-                printf("Arbitre V3 -> %s\n", messageAEnvoyer);
+            printf("Joueur %d : tir en (%d, %d), resultat %d.\n",
+                   joueurNumero, ligne, colonne, resultat);
+
+            if (aGagne) {
+                const char *victoireMessage =
+                    (joueurActif == 0) ? "1wins" : "2wins";
+
+                envoyerAuxJoueurs(joueurs, victoireMessage);
+                diffuserSpectateurs(spectateurs, victoireMessage);
+
+                printf("Fin de partie : %s.\n", victoireMessage);
+                partieTerminee = 1;
+            } else {
+                joueurActif = joueurAdverse;
             }
         }
+    }
 
-        /* Fermeture des sockets de la partie terminee */
-        FERMER_SOCKET(socketJoueur1);
-        FERMER_SOCKET(socketJoueur2);
-        for (i = 0; i < nbSpectateurs; i++) {
-            if (spectateurs[i] >= 0) {
-                FERMER_SOCKET(spectateurs[i]);
-            }
+    /* Tous les spectateurs sont deconnectes a la fin de la partie. */
+    for (int i = 0; i < MAX_SPECTATEURS; i++) {
+        if (spectateurs[i] != SOCKET_INVALIDE) {
+            FERMER_SOCKET(spectateurs[i]);
         }
-        printf("Fin de la partie V3.\n");
+    }
+}
+
+int main(void)
+{
+    Socket socketEcoute;
+    struct sockaddr_in adresseLocale;
+    int option = 1;
+
+#ifdef _WIN32
+    WSADATA donneesWsa;
+    if (WSAStartup(MAKEWORD(2, 2), &donneesWsa) != 0) {
+        printf("Impossible d'initialiser Winsock.\n");
+        return 1;
+    }
+#endif
+
+    /* Creation de la socket d'ecoute TCP. */
+    socketEcoute = socket(AF_INET, SOCK_STREAM, 0);
+    if (socketEcoute == SOCKET_INVALIDE) {
+        perror("Erreur socket");
+#ifdef _WIN32
+        WSACleanup();
+#endif
+        return 1;
+    }
+
+    /* Autorise la reutilisation du port apres l'arret du serveur. */
+    setsockopt(socketEcoute, SOL_SOCKET, SO_REUSEADDR,
+               (const char *)&option, (int)sizeof(option));
+
+    memset(&adresseLocale, 0, sizeof(adresseLocale));
+    adresseLocale.sin_family = AF_INET;
+    adresseLocale.sin_port = htons(PORT);
+    adresseLocale.sin_addr.s_addr = htonl(INADDR_ANY);
+
+    if (bind(socketEcoute, (struct sockaddr *)&adresseLocale,
+             (LongueurAdresse)sizeof(adresseLocale)) < 0) {
+        perror("Erreur bind");
+        FERMER_SOCKET(socketEcoute);
+#ifdef _WIN32
+        WSACleanup();
+#endif
+        return 1;
+    }
+
+    if (listen(socketEcoute, 16) < 0) {
+        perror("Erreur listen");
+        FERMER_SOCKET(socketEcoute);
+#ifdef _WIN32
+        WSACleanup();
+#endif
+        return 1;
+    }
+
+    printf("Serveur BNN V3 en ecoute sur le port %d.\n", PORT);
+
+    /* Le serveur enchaine les parties : premier client = joueur 1,
+       deuxieme client = joueur 2. Les suivants pourront etre spectateurs. */
+    while (1) {
+        Socket joueurs[2];
+
+        printf("\nAttente du joueur 1...\n");
+        joueurs[0] = accept(socketEcoute, NULL, NULL);
+        if (joueurs[0] == SOCKET_INVALIDE) {
+            perror("Erreur accept joueur 1");
+            continue;
+        }
+
+        printf("Joueur 1 connecte. Attente du joueur 2...\n");
+        joueurs[1] = accept(socketEcoute, NULL, NULL);
+        if (joueurs[1] == SOCKET_INVALIDE) {
+            perror("Erreur accept joueur 2");
+            FERMER_SOCKET(joueurs[0]);
+            continue;
+        }
+
+        printf("Joueur 2 connecte.\n");
+        jouerPartie(socketEcoute, joueurs);
+
+        FERMER_SOCKET(joueurs[0]);
+        FERMER_SOCKET(joueurs[1]);
+        printf("Partie terminee. Le serveur attend deux nouveaux joueurs.\n");
     }
 
     FERMER_SOCKET(socketEcoute);
