@@ -9,7 +9,7 @@
 ## Lancement des versions
 **Prérequis :**
 - Posséder le compilateur `gcc`.
-- Posséder un OS Windows ou une VM Windows.
+- Posséder un OS Windows ou une VM Windows. (Linux compatible à partir de la V3)
 
 **Compilation :**
 Pour compiler les différentes versions du projet, exécutez, dans le dossier de la version que vous souhaitez compiler, la commande suivante :
