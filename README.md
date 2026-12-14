@@ -15,7 +15,7 @@
 Pour compiler les différentes versions du projet, exécutez, dans le dossier de la version que vous souhaitez compiler, la commande suivante :
 
 ```c
-gcc leProgamme.c ../logique/logique.c -o nomExecutable.exe
+gcc leProgamme.c ../logique/logique.c -o nomExecutable.exe (-lws2_32 pour Windows)
 ```
 
 **Lancement du projet :**
